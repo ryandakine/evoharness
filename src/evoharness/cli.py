@@ -15,6 +15,7 @@ from . import __version__
 from .executor import AgentError, RunResult, Task, run_genome
 from .genome import Genome
 from .llm import APIBackend, BudgetExceeded, EmptyResponse, ModelSpec
+from .mixed import resolve_mixed_models
 from .tools.base import ExecutionContext, ToolRegistry, ToolResult
 from .tools.builtin import BashTool, EditFileTool, ReadFileTool, WriteFileTool
 from .tools.mcp import MCPConfigLoader, MCPToolAdapter, get_mcp_pool
@@ -71,6 +72,21 @@ PRESETS: dict[str, dict[str, Any]] = {
         ],
         "nodes": [0, 1, 2, 3],
         "edges": [[0, 3], [1, 3], [2, 3]],
+    },
+    # Same graph as 'committee'. The CLI swaps in four models (see mixed.py), one per agent;
+    # loaded on its own it is a plain single-model committee, so it stays a valid spec.
+    "mixed": {
+        "description": "Committee on different models: three solvers, then a judge that is none of them.",
+        "roles": [
+            "Solve the task carefully and explain your solution.",
+            "Solve the task using a different approach from the obvious one, and explain it.",
+            "Solve the task, then double-check your own work for mistakes.",
+            "You are the judge. Compare the supplied solutions, weigh their reasoning, and "
+            "decide. Finish with 'Answer: <final answer>'.",
+        ],
+        "nodes": [0, 1, 2, 3],
+        "edges": [[0, 3], [1, 3], [2, 3]],
+        "needs_models": 4,
     },
     "audit": {
         "description": "Researcher (read/bash) -> Implementer (edit/write) -> Verifier (bash) -> Judge.",
@@ -148,6 +164,9 @@ def build_parser() -> argparse.ArgumentParser:
     graph = p.add_mutually_exclusive_group()
     graph.add_argument("--preset", choices=sorted(PRESETS), default="debate", help="built-in swarm (default: debate)")
     graph.add_argument("--spec", help="JSON file describing a custom swarm")
+    p.add_argument("--models", help="for --preset mixed: four comma-separated models, solvers first, judge last")
+    p.add_argument("--models-file", help="for --preset mixed: JSON file with a 'mixed' list of four models "
+                                         "(default: $EVOHARNESS_MODELS_FILE, then ~/.config/evoharness/models.json)")
     p.add_argument("--max-tokens", type=_optional(int), default=1024, help="output limit per agent, or 'omit'")
     p.add_argument("--temperature", type=_optional(float), default=0.7, help="sampling temperature, or 'omit'")
     p.add_argument("--timeout", type=float, default=120.0, help="seconds per model call (default 120)")
@@ -247,7 +266,7 @@ def _report(result: RunResult, roles: list[str], genome: Genome, models: list[Mo
         print(f"\n--- Agent {node} [{models[genome.models[node]].name}]: {title} ---\n{output}")
     print(f"\nFINAL: {result.answer}")
     print(f"Model calls: {result.calls} | elapsed {elapsed:.1f}s")
-    if args.price_in or args.price_out:
+    if any(m.price_in or m.price_out for m in models):  # prices can come per model, not only from flags
         print(f"Nominal inference cost: ${result.cost:.6f}")
     else:
         print("Cost tracking disabled: supply token prices with --price-in and --price-out.")
@@ -265,20 +284,27 @@ def main(argv: Sequence[str] | None = None, env_file: str | Path | None = None) 
     args.api_base = args.api_base or os.environ.get("LLM_API_BASE") or None
     if not args.prompt:
         parser.error("--prompt is required")
-    if not args.model:
+    mixed = not args.spec and bool(PRESETS[args.preset].get("needs_models"))
+    if (args.models is not None or args.models_file is not None) and not mixed:
+        parser.error("--models and --models-file only apply to --preset mixed")
+    if not args.model and not mixed:
         parser.error("set LLM_MODEL in .env or pass --model provider/model")
     if args.price_in < 0 or args.price_out < 0:
         parser.error("token prices must be nonnegative")
     if args.retries < 0 or args.parallel < 1 or args.timeout <= 0:
         parser.error("--retries must be >= 0, --parallel >= 1 and --timeout > 0")
 
-    default_model = ModelSpec(args.model, args.price_in, args.price_out)
+    default_model = ModelSpec(args.model or "unset", args.price_in, args.price_out)
     try:
         if args.spec:
             with open(args.spec, encoding="utf-8") as fh:
                 spec = json.load(fh)
         else:
             spec = PRESETS[args.preset]
+            if mixed:  # one model per agent; checked in full before any request is made
+                chosen = resolve_mixed_models(models=args.models, models_file=args.models_file,
+                                              default_api_base=args.api_base)
+                spec = dict(spec, models=chosen, nodes=[{"role": k, "model": k} for k in range(len(chosen))])
         genome, roles, models = load_spec(spec, default_model)
     except (OSError, ValueError) as exc:
         parser.error(f"bad swarm spec: {exc}")

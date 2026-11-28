@@ -68,10 +68,38 @@ LLM_API_BASE=
 ```bash
 evoharness --prompt "Your question here"                    # default 'debate' swarm, 4 agents
 evoharness --preset committee --prompt "..."                # three solvers + a judge
+evoharness --preset mixed --models a,b,c,judge --prompt "..."  # same, on four different models
 evoharness --preset pipeline --prompt "..." --json          # machine-readable report
 evoharness --spec examples/swarm_spec.json --prompt "..."   # your own graph
 evoharness --list-presets
 ```
+
+### Mixed-model committee
+
+A committee that runs every agent on one model shares that model's blind spots. The `mixed`
+preset puts each of the three solvers on its own model and gives the verdict to a fourth:
+
+```bash
+evoharness --preset mixed --models ollama/qwen3:8b,ollama/llama3.2,ollama/gemma3,ollama/mistral --prompt "..."
+```
+
+`--models` takes four names, solvers first and judge last, all on the same endpoint. For
+different providers, describe them in a file and pass `--models-file`, set
+`EVOHARNESS_MODELS_FILE`, or save it as `~/.config/evoharness/models.json`:
+
+```json
+{"mixed": [
+  {"name": "openai/gpt-4o-mini", "api_key_env": "OPENAI_API_KEY", "price_in": 0.15, "price_out": 0.6},
+  {"name": "anthropic/claude-haiku-4-5", "api_key_env": "ANTHROPIC_API_KEY"},
+  {"name": "ollama/qwen3:8b", "api_base": "http://localhost:11434"},
+  {"name": "openrouter/google/gemini-2.5-flash", "api_key_env": "OPENROUTER_API_KEY"}
+]}
+```
+
+`api_key_env` is the *name* of an environment variable; a raw `api_key` is refused. The run
+stops before any request if there are not exactly four models, if two solvers are the same
+model, if the judge is one of the solvers, or if a named key variable is not set. The
+judge is shown "agent 0/1/2", never model names.
 
 Useful flags: `--parallel N` (independent agents run concurrently, default 2),
 `--retries N` (transient errors and empty replies are retried with backoff, default 2),
@@ -90,7 +118,7 @@ Coding agents will not call this harness unless you wire them. This repo ships t
 | Cursor (project) | `.cursor/skills/evoharness-swarm/SKILL.md` |
 | Claude Code (project) | `.claude/skills/evoharness-swarm/SKILL.md` |
 | Agent pointers | `AGENTS.md`, `CLAUDE.md` |
-| CLI wrappers | `bin/swarm`, `bin/swarm-review`, `bin/swarm-debate`, `bin/swarm-audit`, `bin/swarm-committee` |
+| CLI wrappers | `bin/swarm`, `bin/swarm-review`, `bin/swarm-debate`, `bin/swarm-audit`, `bin/swarm-committee`, `bin/swarm-mixed` |
 
 ```bash
 # Second opinion (committee, JSON) — what agents should run by default

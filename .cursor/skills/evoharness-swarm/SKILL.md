@@ -45,6 +45,11 @@ bin/swarm -d -f plan.md "Critique the attached plan"
 bin/swarm pipeline "..."
 bin/swarm ask "..."
 
+# Committee on four different models (needs a model list: --models, --models-file,
+# $EVOHARNESS_MODELS_FILE or ~/.config/evoharness/models.json; fails fast without one)
+bin/swarm mixed "Your question or pasted plan"
+bin/swarm mixed --models a,b,c,judge "…"
+
 # Tool-using audit (builtin bash + files); confine with --cwd
 bin/swarm audit --cwd "$PWD" "Audit tests and report failures"
 bin/swarm -a --cwd "$PWD" "…"
@@ -57,7 +62,7 @@ Stdin works: `git diff main...HEAD | bin/swarm committee`
 
 ## Agent procedure
 
-1. Choose preset (`review`/`committee`, `debate`, `audit`, …).
+1. Choose preset (`review`/`committee`, `mixed`, `debate`, `audit`, …).
 2. Run the wrapper above. JSON is the default (omit `-q` / `--text`).
 3. Read final / answer fields from the JSON; summarize for the user.
 4. Do not claim the swarm “fixed” code unless `audit` ran with tools and you verified the result.

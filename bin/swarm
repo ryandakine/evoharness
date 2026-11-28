@@ -8,6 +8,7 @@ Usage:
     bin/swarm review "second opinion on this plan"
     bin/swarm -c "compare two approaches" --json
     bin/swarm -a --cwd . "audit failing tests"
+    bin/swarm mixed --models a,b,c,judge "second opinion from four different models"
     bin/swarm-review "…"          # basename aliases
     git diff | bin/swarm committee
 """
@@ -27,6 +28,7 @@ ALIAS_TO_PRESET = {
     "swarm-committee": "committee",
     "swarm-debate": "debate",
     "swarm-audit": "audit",
+    "swarm-mixed": "mixed",
 }
 
 # Subcommands accepted as argv[1] (agent-oriented names).
@@ -36,6 +38,7 @@ WORD_TO_PRESET = {
     "debate": "debate",
     "pipeline": "pipeline",
     "audit": "audit",
+    "mixed": "mixed",
     "ask": "solo",
     "solo": "solo",
 }
@@ -106,10 +109,14 @@ def main(argv: list[str] | None = None) -> int:
     preset_grp.add_argument("-p", "--pipeline", action="store_const", const="pipeline", dest="preset")
     preset_grp.add_argument("-a", "--audit", action="store_const", const="audit", dest="preset")
     preset_grp.add_argument("-s", "--solo", action="store_const", const="solo", dest="preset")
+    preset_grp.add_argument("--mixed", action="store_const", const="mixed", dest="preset",
+                            help="Committee on four different models (see --models / --models-file).")
     preset_grp.add_argument("--spec", help="Custom JSON swarm spec path.")
 
     ap.add_argument("-m", "--model", help="LiteLLM provider/model (default: $LLM_MODEL / .env).")
     ap.add_argument("--api-base", help="OpenAI-compatible base URL (default: $LLM_API_BASE).")
+    ap.add_argument("--models", help="mixed preset: four comma-separated models, solvers first, judge last.")
+    ap.add_argument("--models-file", help="mixed preset: JSON file with a 'mixed' list of four models.")
     ap.add_argument("--env-file", help="dotenv path for evoharness.")
     ap.add_argument("--tools", default=None, help="none|all|builtin|bash|files|mcp|comma-list")
     ap.add_argument("--mcp", help="MCP config JSON.")
@@ -165,6 +172,10 @@ def main(argv: list[str] | None = None) -> int:
         cmd.extend(["--model", args.model])
     if args.api_base:
         cmd.extend(["--api-base", args.api_base])
+    if args.models:
+        cmd.extend(["--models", args.models])
+    if args.models_file:
+        cmd.extend(["--models-file", args.models_file])
     if args.env_file:
         cmd.extend(["--env-file", args.env_file])
 

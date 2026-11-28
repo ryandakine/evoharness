@@ -70,7 +70,7 @@ fi
 if [[ $do_bin -eq 1 ]]; then
   mkdir -p "$HOME/.local/bin"
   ln -sfn "$ROOT/bin/swarm" "$HOME/.local/bin/$LINK_PREFIX"
-  for suffix in review debate audit committee; do
+  for suffix in review debate audit committee mixed; do
     ln -sfn "$ROOT/bin/swarm-$suffix" "$HOME/.local/bin/${LINK_PREFIX}-$suffix"
   done
   echo "linked ~/.local/bin/${LINK_PREFIX}* -> $ROOT/bin/swarm*"

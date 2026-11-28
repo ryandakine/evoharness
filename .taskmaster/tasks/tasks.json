@@ -115,10 +115,11 @@
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP2. Four entries, judge not a solver, no raw keys, fail fast. Verify on four Ollama models on the rig.",
         "details": "",
         "testStrategy": "",
-        "status": "pending",
+        "status": "done",
         "dependencies": [],
         "priority": "high",
-        "subtasks": []
+        "subtasks": [],
+        "updatedAt": "2026-11-28T16:26:15.987Z"
       },
       {
         "id": "11",
@@ -211,13 +212,35 @@
         "priority": "medium",
         "subtasks": [],
         "updatedAt": "2026-11-28T04:15:56.997Z"
+      },
+      {
+        "id": "19",
+        "title": "Provider error text can carry credentials into stderr and --json (inherited)",
+        "description": "Found by the Codex WP2 review 2026-11-28 (docs/plans/reviews/2026-11-27-six-fixes/r12-codex-code-wp2.md): cli.py prints AgentError causes verbatim; a provider/LiteLLM error that quotes a key would be printed, including under --json. Not introduced by WP2. Fix: pass exception text through redact_sensitive_text before printing; test with a fake provider error containing a key.",
+        "details": "",
+        "testStrategy": "",
+        "status": "pending",
+        "dependencies": [],
+        "priority": "high",
+        "subtasks": []
+      },
+      {
+        "id": "20",
+        "title": "Before WP1: strip thinking text from node outputs; set and enforce Ollama context size",
+        "description": "From the WP2 real run (docs/plans/reviews/2026-11-27-six-fixes/wp2-real-run-2026-11-28.md): a node's thinking text (<think> blocks, 15k chars) is passed to the next agent, and Ollama's default 4096-token context silently cuts long prompts from the front, so the judge lost the task. Strip thinking before passing outputs downstream; pass a context size to Ollama and fail loudly when a prompt exceeds it. Needs its own plan section + review. Also decide benchmark feasibility: 19 minutes per question on the rig with Colibri holding part of the GPU.",
+        "details": "",
+        "testStrategy": "",
+        "status": "pending",
+        "dependencies": [],
+        "priority": "high",
+        "subtasks": []
       }
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-11-28T04:15:56.997Z",
-      "taskCount": 18,
-      "completedCount": 13,
+      "lastModified": "2026-11-28T16:26:15.988Z",
+      "taskCount": 20,
+      "completedCount": 14,
       "tags": [
         "master"
       ]
