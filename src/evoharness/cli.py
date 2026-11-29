@@ -73,8 +73,8 @@ PRESETS: dict[str, dict[str, Any]] = {
         "nodes": [0, 1, 2, 3],
         "edges": [[0, 3], [1, 3], [2, 3]],
     },
-    # Same graph as 'committee'. The CLI swaps in four models (see mixed.py), one per agent;
-    # loaded on its own it is a plain single-model committee, so it stays a valid spec.
+    # Same graph as 'committee'. The CLI assigns four models (see mixed.py), one per agent;
+    # loading this template as a spec also requires four distinct model indices on its nodes.
     "mixed": {
         "description": "Committee on different models: three solvers, then a judge that is none of them.",
         "roles": [
@@ -150,6 +150,11 @@ def load_spec(data: dict[str, Any], default_model: ModelSpec) -> tuple[Genome, l
         raise ValueError("'edges' must be a list of [from, to] pairs") from exc
     genome = Genome(node_roles, node_models, edges, tools=node_tools if has_tools else None)
     genome.validate_against(len(roles), len(models))
+    needs_models = data.get("needs_models", 0)
+    if isinstance(needs_models, bool) or not isinstance(needs_models, int) or needs_models < 0:
+        raise ValueError("'needs_models' must be a nonnegative integer")
+    if len(set(node_models)) < needs_models:
+        raise ValueError(f"this swarm needs {needs_models} different models, one per agent")
     return genome, roles, models
 
 
@@ -302,8 +307,7 @@ def main(argv: Sequence[str] | None = None, env_file: str | Path | None = None) 
         else:
             spec = PRESETS[args.preset]
             if mixed:  # one model per agent; checked in full before any request is made
-                chosen = resolve_mixed_models(models=args.models, models_file=args.models_file,
-                                              default_api_base=args.api_base)
+                chosen = resolve_mixed_models(models=args.models, models_file=args.models_file)
                 spec = dict(spec, models=chosen, nodes=[{"role": k, "model": k} for k in range(len(chosen))])
         genome, roles, models = load_spec(spec, default_model)
     except (OSError, ValueError) as exc:

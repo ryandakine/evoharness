@@ -172,9 +172,9 @@ def main(argv: list[str] | None = None) -> int:
         cmd.extend(["--model", args.model])
     if args.api_base:
         cmd.extend(["--api-base", args.api_base])
-    if args.models:
+    if args.models is not None:
         cmd.extend(["--models", args.models])
-    if args.models_file:
+    if args.models_file is not None:
         cmd.extend(["--models-file", args.models_file])
     if args.env_file:
         cmd.extend(["--env-file", args.env_file])

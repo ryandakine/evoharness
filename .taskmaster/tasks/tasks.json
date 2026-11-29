@@ -2,7 +2,7 @@
   "master": {
     "tasks": [
       {
-        "id": "1",
+        "id": 1,
         "title": "Package agent integration for Cursor and Claude Code",
         "description": "Add shared swarm skill under .cursor/skills and .claude/skills, bin/swarm wrappers, AGENTS.md/CLAUDE.md pointers, and README agent section so Cursor Agent and Claude Code actually invoke evoharness for second-opinion / debate / committee / audit jobs.",
         "status": "done",
@@ -14,7 +14,7 @@
         "updatedAt": "2026-10-29T02:30:30.859Z"
       },
       {
-        "id": "2",
+        "id": 2,
         "title": "Harden tool dispatch authorization and dry-run execution",
         "description": "Enforce allowlist check immediately before tool execution in executor.py; preserve explicit --tools none even if spec defines tools; prevent MCP subprocess spawning in dry-run mode",
         "details": "Addresses Codex High-1 and High-2",
@@ -26,7 +26,7 @@
         "updatedAt": "2026-11-22T05:31:26.476Z"
       },
       {
-        "id": "3",
+        "id": 3,
         "title": "Enforce budget and spend limits in CachedBackend for ReAct completions",
         "description": "Wrap complete_messages() in CachedBackend with budget_usd verification and spent tracking; raise BudgetExceeded on cap hit",
         "details": "Addresses Codex High-3",
@@ -38,7 +38,7 @@
         "updatedAt": "2026-11-22T05:31:58.270Z"
       },
       {
-        "id": "4",
+        "id": 4,
         "title": "Remediate structured key secret leaks and expand JSON redaction",
         "description": "Redact dict values when key matches SENSITIVE_ENV_PATTERN in _sanitize_audit_args; update inline regexes to scrub quoted JSON key-value pairs; pass context.env to all audit log scrubbers",
         "details": "Addresses Codex High-4",
@@ -50,7 +50,7 @@
         "updatedAt": "2026-11-22T05:32:50.009Z"
       },
       {
-        "id": "5",
+        "id": 5,
         "title": "Implement bounded timeouts, pipe cleanup, and hard byte truncation limits",
         "description": "Add timeout to communicate() after killpg in BashTool; enforce hard byte-level truncation in truncate_output; bound MCP pipe writes and close all 3 pipes on exit",
         "details": "Addresses Codex High-6",
@@ -62,7 +62,7 @@
         "updatedAt": "2026-11-22T05:34:20.633Z"
       },
       {
-        "id": "6",
+        "id": 6,
         "title": "Fix node cache invalidation for mutating tools and scope MCP pool keys",
         "description": "Bypass node_cache when mutating tools are enabled; key MCPProcessPool clients by (server_name, command, args, cwd); preserve file permissions on atomic replace",
         "details": "Addresses Codex High-7, Medium-8, Medium-9",
@@ -74,7 +74,7 @@
         "updatedAt": "2026-11-22T05:35:16.062Z"
       },
       {
-        "id": "7",
+        "id": 7,
         "title": "Fix installed wrapper alias routing and unify release version metadata",
         "description": "Strip eh- prefix in bin/swarm alias mapping for eh-swarm-debate and eh-swarm-audit; unify package version to 0.3.4 across pyproject.toml, __version__, CLI --version, and MCP info",
         "details": "Addresses Codex Medium-11, Medium-12, and release identity recommendations",
@@ -86,7 +86,7 @@
         "updatedAt": "2026-11-22T05:35:53.028Z"
       },
       {
-        "id": "8",
+        "id": 8,
         "title": "WP6 docs drift: README test count, pyproject URLs",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP6. Verify: ruff check, pytest -q.",
         "details": "",
@@ -98,7 +98,7 @@
         "updatedAt": "2026-11-27T19:43:52.461Z"
       },
       {
-        "id": "9",
+        "id": 9,
         "title": "WP4 scoring: numeric_match, tokens in RunResult, score_detail, majority_vote sample_base, bootstrap, LLM-judge scorer",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP4. Offline tests only; score() numbers unchanged.",
         "details": "",
@@ -110,7 +110,7 @@
         "updatedAt": "2026-11-28T00:10:59.995Z"
       },
       {
-        "id": "10",
+        "id": 10,
         "title": "WP2 mixed-model committee preset + bin/swarm mixed",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP2. Four entries, judge not a solver, no raw keys, fail fast. Verify on four Ollama models on the rig.",
         "details": "",
@@ -122,18 +122,21 @@
         "updatedAt": "2026-11-28T16:26:15.987Z"
       },
       {
-        "id": "11",
+        "id": 11,
         "title": "WP1 benchmark: GSM8K 250 (30 search/20 select/200 test), arms A,B3,B5,C,D,E; runner, results, README section",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP1. Dev-only headroom decision first; per-arm sample bases; cache namespaced by config+digest; no matched-cost claim. Phase 2 = evolved arm F after A-E are published.",
         "details": "",
         "testStrategy": "",
         "status": "pending",
-        "dependencies": [],
+        "dependencies": [
+          "20",
+          "22"
+        ],
         "priority": "high",
         "subtasks": []
       },
       {
-        "id": "12",
+        "id": 12,
         "title": "WP3 bwrap sandbox for BashTool",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP3. shell=False argv, lazy exec probe, reject / and HOME workspaces, per-node read-only, MCP off when confined, fake-HOME integration tests.",
         "details": "",
@@ -144,7 +147,7 @@
         "subtasks": []
       },
       {
-        "id": "13",
+        "id": 13,
         "title": "WP5 optimizers carry tools; run_genome honors g.tools; task_workers; budget reserve under lock",
         "description": "Plan docs/plans/2026-11-27-six-fixes.md section WP5. Mutating tools need allow_mutating and are never run in parallel.",
         "details": "",
@@ -155,7 +158,7 @@
         "subtasks": []
       },
       {
-        "id": "14",
+        "id": 14,
         "title": "WP4 fix plan (r3 response)",
         "description": "Build docs/plans/2026-11-27-wp4-fix-plan.md: exact-index interval test, token/vote tests, drop > from judge score prefix",
         "details": "See docs/plans/2026-11-27-wp4-fix-plan.md",
@@ -167,7 +170,7 @@
         "updatedAt": "2026-11-28T02:09:34.310Z"
       },
       {
-        "id": "15",
+        "id": 15,
         "title": "WP4 fixes F1/F2: numeric_match integer+capped tolerance, numeric_key vote",
         "description": "Per docs/plans/2026-11-27-wp4-fix-plan-v2.md (Opus r5 GO WITH CHANGES): numeric_match exact for integer refs and capped abs tolerance; numeric_key + vote_key kwarg in majority_vote.",
         "details": "TDD: tests in tests/test_scoring.py first (red), then executor.py/fitness.py/__init__.py. Run pytest -q and ruff check . F3 lands with WP1 runner.",
@@ -179,7 +182,7 @@
         "updatedAt": "2026-11-28T02:31:11.486Z"
       },
       {
-        "id": "16",
+        "id": 16,
         "title": "WP4 v4: canonical_number for numeric_match and numeric_key",
         "description": "Replace tolerance compare with one canonical exact value (D=6 half-even) so scorer and vote key agree; size policy 309 digits / magnitude 10**309.",
         "details": "Plan docs/plans/2026-11-27-wp4-fix-plan-v4.md, Codex r8 GO WITH CHANGES. TDD in tests/test_scoring.py, impl in src/evoharness/executor.py, export in __init__.",
@@ -191,7 +194,7 @@
         "updatedAt": "2026-11-28T04:10:54.018Z"
       },
       {
-        "id": "17",
+        "id": 17,
         "title": "Fix inherited numeric parse defects",
         "description": "Pinned, unfixed in WP4 v4: .5e-3 reads 3, .5e3 reads 0.5, 1/-2 reads -2, 1,234 1/2 reads 0.5, 1,2 reads 2.",
         "details": "Rework _NUMBER regex grammar in executor.py (leading-dot decimals with exponent, signed denominators, comma + mixed fraction). Update the pin tests (test_supported_grammar_pins_known_defects) when fixed. Source: Codex r8 P2.",
@@ -202,7 +205,7 @@
         "subtasks": []
       },
       {
-        "id": "18",
+        "id": 18,
         "title": "WP4 fix v5: bounded memory in canonical_number, test guard at EOF",
         "description": "Codex r9 findings on 5787ff2",
         "details": "docs/plans/2026-11-27-wp4-fix-plan-v5.md",
@@ -214,7 +217,7 @@
         "updatedAt": "2026-11-28T04:15:56.997Z"
       },
       {
-        "id": "19",
+        "id": 19,
         "title": "Provider error text can carry credentials into stderr and --json (inherited)",
         "description": "Found by the Codex WP2 review 2026-11-28 (docs/plans/reviews/2026-11-27-six-fixes/r12-codex-code-wp2.md): cli.py prints AgentError causes verbatim; a provider/LiteLLM error that quotes a key would be printed, including under --json. Not introduced by WP2. Fix: pass exception text through redact_sensitive_text before printing; test with a fake provider error containing a key.",
         "details": "",
@@ -225,7 +228,7 @@
         "subtasks": []
       },
       {
-        "id": "20",
+        "id": 20,
         "title": "Before WP1: strip thinking text from node outputs; set and enforce Ollama context size",
         "description": "From the WP2 real run (docs/plans/reviews/2026-11-27-six-fixes/wp2-real-run-2026-11-28.md): a node's thinking text (<think> blocks, 15k chars) is passed to the next agent, and Ollama's default 4096-token context silently cuts long prompts from the front, so the judge lost the task. Strip thinking before passing outputs downstream; pass a context size to Ollama and fail loudly when a prompt exceeds it. Needs its own plan section + review. Also decide benchmark feasibility: 19 minutes per question on the rig with Colibri holding part of the GPU.",
         "details": "",
@@ -234,16 +237,44 @@
         "dependencies": [],
         "priority": "high",
         "subtasks": []
+      },
+      {
+        "id": 21,
+        "title": "WP2 fix plan v2: mixed preset fixes F1-F7",
+        "description": "Build docs/plans/2026-11-29-wp2-fix-plan-v2.md exactly: F1 identity by model name, F2 wrapper forwards empty model flags, F3 no user value in the not-set error, F4 needs_models enforced in load_spec, F5 price overflow, F6 tighter tests, F7 README. Plan reviewed r13 Neon, r14+r16 Codex. Neon code review before commit, Codex after.",
+        "details": "",
+        "testStrategy": "",
+        "status": "in-progress",
+        "dependencies": [],
+        "priority": "high",
+        "subtasks": [],
+        "updatedAt": "2026-11-29T20:31:48.427Z"
+      },
+      {
+        "id": 22,
+        "title": "Amend the benchmark plan section and time whole arms on the development questions",
+        "description": "Before task 11. The eight preconditions in docs/plans/2026-11-29-task20-thinking-and-context-v2.md: name the base model and the mixed arm's four (non-thinking, digests, chosen on the 50 dev questions); pick num_ctx and max_tokens so the judge fits and every model is fully on the GPU; failures scored not dropped; replies, token counts, finish reasons and errors saved; time and calls from real calls incl. retries; prove the solver pre-run gives cache hits; whole-arm timing decides feasibility; cache name includes num_ctx and the task 20 commit. Amendment to WP1 of docs/plans/2026-11-27-six-fixes.md gets two outside reviews.",
+        "details": "",
+        "testStrategy": "",
+        "status": "pending",
+        "dependencies": [
+          20
+        ],
+        "priority": "high",
+        "subtasks": []
       }
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-11-28T16:26:15.988Z",
-      "taskCount": 20,
+      "lastModified": "2026-11-29T20:31:48.428Z",
+      "taskCount": 21,
       "completedCount": 14,
       "tags": [
         "master"
-      ]
+      ],
+      "created": "2026-11-29T20:41:07.960Z",
+      "description": "Tasks for master context",
+      "updated": "2026-11-29T20:41:07.963Z"
     }
   }
 }

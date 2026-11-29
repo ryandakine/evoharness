@@ -83,7 +83,8 @@ preset puts each of the three solvers on its own model and gives the verdict to 
 evoharness --preset mixed --models ollama/qwen3:8b,ollama/llama3.2,ollama/gemma3,ollama/mistral --prompt "..."
 ```
 
-`--models` takes four names, solvers first and judge last, all on the same endpoint. For
+`--models` takes four names, solvers first and judge last, all on the same endpoint.
+`--models` and `--models-file` are refused on other presets. For
 different providers, describe them in a file and pass `--models-file`, set
 `EVOHARNESS_MODELS_FILE`, or save it as `~/.config/evoharness/models.json`:
 
@@ -96,10 +97,33 @@ different providers, describe them in a file and pass `--models-file`, set
 ]}
 ```
 
+Each entry may be a bare `"provider/model"` string or an object with these fields;
+other fields are refused:
+
+| Field | Type and meaning |
+| --- | --- |
+| `name` | Required non-empty string naming the provider/model. |
+| `api_base` | Optional non-empty string with the API endpoint, or `null` to use the default. |
+| `api_key_env` | Optional non-empty string naming an environment variable (letters, digits and underscores, starting with a letter or underscore), or `null` to use the default key. |
+| `price_in`, `price_out` | Optional finite, nonnegative numbers in USD per million input/output tokens; booleans are refused. Omitted or `null` prices use the corresponding command flag. |
+
 `api_key_env` is the *name* of an environment variable; a raw `api_key` is refused. The run
 stops before any request if there are not exactly four models, if two solvers are the same
 model, if the judge is one of the solvers, or if a named key variable is not set. The
 judge is shown "agent 0/1/2", never model names.
+
+Two entries with the same name are the same model, whatever endpoint they use; give
+genuinely different models different names. Comparison ignores name case and treats a
+leading `ollama_chat/` as `ollama/`; the provider still receives the original name.
+Other aliases for the same weights are not detected.
+
+An entry without a price takes `--price-in` / `--price-out` (zero unless given); an explicit
+price of `0` stays zero. The printed cost counts only what the priced models cost, so with
+partial pricing it is an incomplete estimate. "Cost tracking disabled" appears when every
+model's prices are zero.
+
+The `swarm-*` aliases are symlinks. On a checkout without symlink support, use
+`evoharness --preset mixed …` directly; native Windows is not verified.
 
 Useful flags: `--parallel N` (independent agents run concurrently, default 2),
 `--retries N` (transient errors and empty replies are retried with backoff, default 2),

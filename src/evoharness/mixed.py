@@ -48,29 +48,36 @@ def _entry(k: int, raw: Any) -> dict[str, Any]:
     for key in ("price_in", "price_out"):
         value = raw.get(key)
         if value is not None:
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value < 0:
+            try:
+                valid_price = (not isinstance(value, bool) and isinstance(value, (int, float))
+                               and isfinite(value) and value >= 0)
+            except OverflowError:
+                valid_price = False
+            if not valid_price:
                 raise ValueError(f"mixed model {k}: '{key}' must be a finite, nonnegative number")
             out[key] = float(value)
     return out
 
 
-def _identity(model: dict[str, Any], default_api_base: str | None) -> tuple[str, str]:
-    """What makes two entries 'the same model': name and endpoint, ignoring case and a trailing slash."""
-    base = model.get("api_base") or default_api_base or ""
-    return model["name"].lower(), base.rstrip("/").lower()
+def _identity(model: dict[str, Any]) -> str:
+    """Compare names ignoring case, treating a leading ollama_chat/ as ollama/."""
+    name = model["name"].lower()
+    if name.startswith("ollama_chat/"):
+        name = "ollama/" + name[len("ollama_chat/"):]
+    return name
 
 
-def validate_mixed(entries: Any, env: Mapping[str, str], *,
-                   default_api_base: str | None = None) -> list[dict[str, Any]]:
+def validate_mixed(entries: Any, env: Mapping[str, str]) -> list[dict[str, Any]]:
     """Check a mixed model list and return it normalized. Raises ValueError before any request is made.
 
-    ``default_api_base`` is the endpoint entries without their own ``api_base`` will use, so an
-    entry that omits it and one that spells it out are recognized as the same model.
+    Two entries with the same name are the same model, whatever endpoint they use;
+    give genuinely different models different names. Other aliases for the same weights
+    are not detected, apart from the ollama_chat/ and ollama/ prefixes.
     """
     if not isinstance(entries, list) or len(entries) != 4:
         raise ValueError("the mixed preset needs exactly four models: three solvers, then the judge")
     models = [_entry(k, raw) for k, raw in enumerate(entries)]
-    identity = [_identity(m, default_api_base) for m in models]
+    identity = [_identity(m) for m in models]
     solvers, judge = identity[:3], identity[3]
     if len(set(solvers)) < 3:
         raise ValueError("the mixed preset needs three different solver models")
@@ -79,7 +86,7 @@ def validate_mixed(entries: Any, env: Mapping[str, str], *,
     for k, m in enumerate(models):
         var = m.get("api_key_env")
         if var is not None and not env.get(var):
-            raise ValueError(f"mixed model {k}: environment variable {var} is not set")
+            raise ValueError(f"mixed model {k}: the environment variable named in 'api_key_env' is not set")
     return models
 
 
@@ -98,8 +105,7 @@ def _from_file(path: Path) -> Any:
 
 
 def resolve_mixed_models(*, models: str | None = None, models_file: str | None = None,
-                         env: Mapping[str, str] | None = None, home: Path | None = None,
-                         default_api_base: str | None = None) -> list[dict[str, Any]]:
+                         env: Mapping[str, str] | None = None, home: Path | None = None) -> list[dict[str, Any]]:
     """Find and validate the four models.
 
     ``models`` (comma-separated names) or ``models_file``, not both; otherwise
@@ -123,4 +129,4 @@ def resolve_mixed_models(*, models: str | None = None, models_file: str | None =
         if not default.is_file():
             raise ValueError(HOW_TO)
         source = _from_file(default)
-    return validate_mixed(source, env, default_api_base=default_api_base)
+    return validate_mixed(source, env)
