@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -20,6 +21,38 @@ class ModelSpec:
     price_out: float  # USD per 1M output tokens
     api_base: str | None = None
     api_key_env: str | None = None  # environment variable NAME, never the secret
+    num_ctx: int | None = None      # Ollama context window; only for ollama_chat/ models
+    think: bool | None = None       # Ollama thinking switch; only for ollama_chat/ models
+
+
+_THINK_TAG = re.compile(r"</?think>", re.IGNORECASE)
+
+
+def strip_thinking(text: str) -> str:
+    """Remove <think>...</think> reasoning. Fails closed: anything malformed drops what follows.
+
+    A nested or unterminated <think> keeps only the text before the outer opening tag,
+    so nothing after a broken block is ever forwarded. A closing tag with no opening
+    tag (the chat template ate it) discards everything before it.
+    """
+    kept: list[str] = []
+    pos, depth = 0, 0
+    for m in _THINK_TAG.finditer(text):
+        closing = m.group().startswith("</")
+        if depth == 0:
+            if closing:
+                kept, pos = [], m.end()
+            else:
+                kept.append(text[pos:m.start()])
+                depth = 1
+        elif closing:
+            depth, pos = 0, m.end()
+        else:
+            return "".join(kept)
+    if depth:
+        return "".join(kept)
+    kept.append(text[pos:])
+    return "".join(kept)
 
 
 @dataclass(frozen=True)
@@ -29,6 +62,11 @@ class Response:
     output_tokens: int
     cost: float
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
+
+    def __post_init__(self):
+        # The one place every Response is built (backends, cache load, repricing, ReAct): thinking
+        # text can never reach the next model, whichever path produced the response.
+        object.__setattr__(self, "text", strip_thinking(self.text))
 
 
 class Backend(Protocol):
@@ -47,6 +85,14 @@ class EmptyResponse(ValueError):
     """The provider answered, but with no usable text. Often transient on shared/free routers."""
 
 
+class ThinkingExhausted(ValueError):
+    """Thinking used the whole output limit and left no answer. Deterministic, so never retried."""
+
+
+class PromptTooLong(ValueError):
+    """The prompt, or prompt plus generation, does not fit the model's context window. Never retried."""
+
+
 class CachedBackend:
     """Wraps a backend with a response cache and a recorded-spend cutoff.
 
@@ -57,8 +103,8 @@ class CachedBackend:
     instead of re-spending on the API.
 
     Pass ``cache_path`` to persist responses as JSON lines across runs. The
-    cache does not know about generation settings (temperature, max_tokens);
-    use a different path when you change them.
+    key also covers the backend's effective request settings (endpoint, temperature,
+    max_tokens, context window, thinking switch) when the backend provides a ``fingerprint``.
 
     One call may overshoot the cutoff before subsequent calls are blocked.
     Safe to share between threads.
@@ -75,8 +121,8 @@ class CachedBackend:
             self._load()
 
     @staticmethod
-    def key(prompt: str, model: ModelSpec, sample: int) -> str:
-        raw = f"{model.name}|{model.api_base}|{sample}|{prompt}"
+    def key(prompt: str, model: ModelSpec, sample: int, fingerprint: str | None = None) -> str:
+        raw = f"{model.name}|{model.api_base if fingerprint is None else fingerprint}|{sample}|{prompt}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def _load(self) -> None:
@@ -111,7 +157,8 @@ class CachedBackend:
         return len(self._cache)
 
     def complete(self, prompt: str, model: ModelSpec, sample: int = 0) -> Response:
-        key = self.key(prompt, model, sample)
+        fp = self.inner.fingerprint(model) if hasattr(self.inner, "fingerprint") else None
+        key = self.key(prompt, model, sample, fp)
         with self._lock:
             hit = self._cache.get(key)
             if hit is not None:
@@ -172,6 +219,15 @@ def is_transient(exc: BaseException) -> bool:
     return isinstance(status, int) and (status in (408, 409, 425, 429) or status >= 500)
 
 
+def _overflow(model: ModelSpec, exc: BaseException) -> PromptTooLong:
+    text = str(exc)
+    n = re.search(r"n_prompt_tokens\W+(\d+)", text)
+    c = re.search(r"n_ctx\W+(\d+)", text)
+    detail = f"{n.group(1) if n else '?'} prompt tokens, context window {c.group(1) if c else '?'}"
+    return PromptTooLong(f"{model.name}: prompt does not fit ({detail}); "
+                         "raise num_ctx for this model in the models file")
+
+
 class APIBackend:
     """Provider-neutral text completions through the optional LiteLLM SDK."""
 
@@ -195,21 +251,38 @@ class APIBackend:
         self.max_tokens, self.temperature, self.timeout = max_tokens, temperature, timeout
         self.retries, self.retry_backoff, self._sleep = retries, retry_backoff, sleep
         self.extra_params = dict(extra_params or {})
+        # Routing is frozen here, once: LiteLLM reads OLLAMA_API_BASE and its api_base global at call
+        # time, and the global overrides a per-call api_base. Request and cache fingerprint both use
+        # these frozen values. A litellm.api_base global changed after construction is not seen.
+        g = getattr(litellm, "api_base", None)
+        self._global_api_base = g if isinstance(g, str) and g else None
+        self._ollama_env_base = os.environ.get("OLLAMA_API_BASE") or None
         protected = {"model", "messages", "stream", "api_base", "api_key", "timeout", "num_retries"}
         if protected & self.extra_params.keys():
             raise ValueError("extra_params cannot override routing, credentials, messages, "
                              "streaming, timeout, or retries")
 
-    def _params(
+    def _api_base(self, model: ModelSpec) -> str | None:
+        """The endpoint LiteLLM will actually use, from frozen inputs only."""
+        if self._global_api_base:
+            return self._global_api_base
+        if model.api_base is not None:
+            return model.api_base
+        if self.api_base is not None:
+            return self.api_base
+        if model.name.startswith("ollama_chat/"):
+            return self._ollama_env_base or "http://localhost:11434"
+        return None
+
+    def _settings(
         self,
-        messages: list[dict[str, Any]],
         model: ModelSpec,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | None = None,
     ) -> dict:
+        """Everything about the request except messages and credentials (no environment lookup for keys)."""
         params = dict(self.extra_params)
-        params.update(model=model.name, messages=messages,
-                      stream=False, timeout=self.timeout, num_retries=0)
+        params.update(model=model.name, stream=False, timeout=self.timeout, num_retries=0)
         if tools:
             params["tools"] = tools
             if tool_choice:
@@ -218,30 +291,72 @@ class APIBackend:
             params.setdefault("max_tokens", self.max_tokens)
         if self.temperature is not None:
             params.setdefault("temperature", self.temperature)
-        api_base = model.api_base if model.api_base is not None else self.api_base
+        api_base = self._api_base(model)
         if api_base is not None:
             params["api_base"] = api_base
+        if model.name.startswith("ollama_chat/"):
+            if model.think is not None:
+                params["think"] = model.think
+            if model.num_ctx is not None:
+                params["num_ctx"] = model.num_ctx
+            # Fail loud instead of silently trimming the prompt or evicting its start mid-generation.
+            params["extra_body"] = {**(params.get("extra_body") or {}), "truncate": False, "shift": False}
+        return params
+
+    def _credentials(self, model: ModelSpec) -> str | None:
         if model.api_key_env is not None:
             api_key = os.environ.get(model.api_key_env)
             if not api_key:
                 raise ValueError(f"missing credential environment variable: {model.api_key_env}")
-        elif model.api_base is not None and model.api_base != self.api_base:
-            api_key = None
-        else:
-            api_key = self._api_key
+            return api_key
+        if model.api_base is not None and model.api_base != self.api_base:
+            return None
+        return self._api_key
+
+    def _params(
+        self,
+        messages: list[dict[str, Any]],
+        model: ModelSpec,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | None = None,
+    ) -> dict:
+        params = self._settings(model, tools=tools, tool_choice=tool_choice)
+        params["messages"] = messages
+        api_key = self._credentials(model)
         if api_key is not None:
             params["api_key"] = api_key
         return params
+
+    def fingerprint(self, model: ModelSpec) -> str:
+        """Hash of the effective request settings (no messages, no credentials, no price), for cache keys."""
+        settings = self._settings(model)
+        for k in ("timeout", "num_retries", "stream"):
+            settings.pop(k, None)
+        return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()
+
+    @staticmethod
+    def _output_limit(params: dict) -> int | None:
+        for k in ("max_tokens", "max_completion_tokens", "num_predict"):
+            v = params.get(k)
+            if isinstance(v, int) and not isinstance(v, bool):
+                return v
+        return None
 
     def _once(self, params: dict, model: ModelSpec) -> Response:
         result = self._completion(**params)
         if not getattr(result, "choices", None):
             raise EmptyResponse("model API returned no completion choices")
-        msg = result.choices[0].message
+        choice = result.choices[0]
+        msg = choice.message
         content = msg.content
         if isinstance(content, list):
             content = "".join(block.get("text", "") for block in content if isinstance(block, dict))
-        text = content if isinstance(content, str) else ""
+        raw = content if isinstance(content, str) else ""
+        reasoning = getattr(msg, "reasoning_content", None)
+        thought = (bool(re.search(r"<think>", raw, re.IGNORECASE))
+                   or (isinstance(reasoning, str) and bool(reasoning.strip())))
+        resp = Response(raw, 0, 0, 0.0)  # strips thinking; reasoning_content is never read into output
+        text = resp.text
 
         tool_calls: list[dict[str, Any]] = []
         raw_tc = getattr(msg, "tool_calls", None)
@@ -260,12 +375,24 @@ class APIBackend:
                     },
                 })
 
-        if not text.strip() and not tool_calls:
-            raise EmptyResponse("model API returned no text or tool calls; choose a text-capable model "
-                                "or increase its output limit")
         usage = getattr(result, "usage", None)
         tin, tout = getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
-        if not isinstance(tin, int) or not isinstance(tout, int) or tin < 0 or tout < 0:
+        usable = isinstance(tin, int) and isinstance(tout, int) and tin >= 0 and tout >= 0
+        empty = not text.strip() and not tool_calls
+        limit = self._output_limit(params)
+        # Deterministic failures first: they must not be mistaken for the transient empty reply.
+        if (usable and model.num_ctx is not None and tin + tout >= model.num_ctx
+                and (limit is None or tout < limit)
+                and (getattr(choice, "finish_reason", None) == "length" or empty)):
+            raise PromptTooLong(f"{model.name}: context window full during generation ({tin} prompt + {tout} "
+                                f"output tokens, num_ctx {model.num_ctx}); raise num_ctx for this model "
+                                "in the models file")
+        if empty:
+            if thought and usable and limit is not None and tout >= limit:
+                raise ThinkingExhausted("thinking used the whole output limit: raise max_tokens or set think:false")
+            raise EmptyResponse("model API returned no text or tool calls; choose a text-capable model "
+                                "or increase its output limit")
+        if not usable:
             raise ValueError("model API omitted valid token usage; cannot report inference cost")
         return Response(text, tin, tout, price(model, tin, tout), tool_calls=tool_calls)
 
@@ -282,7 +409,11 @@ class APIBackend:
         while True:
             try:
                 return self._once(params, model)
+            except (PromptTooLong, ThinkingExhausted):
+                raise
             except Exception as exc:
+                if "exceed_context_size_error" in str(exc):  # before is_transient: some litellm versions say 500
+                    raise _overflow(model, exc) from exc
                 if attempt >= self.retries or not is_transient(exc):
                     raise
                 self._sleep(self.retry_backoff * (2 ** attempt))

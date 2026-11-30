@@ -14,7 +14,7 @@ from typing import Any
 from . import __version__
 from .executor import AgentError, RunResult, Task, run_genome
 from .genome import Genome
-from .llm import APIBackend, BudgetExceeded, EmptyResponse, ModelSpec
+from .llm import APIBackend, BudgetExceeded, EmptyResponse, ModelSpec, PromptTooLong, ThinkingExhausted
 from .mixed import resolve_mixed_models
 from .tools.base import ExecutionContext, ToolRegistry, ToolResult
 from .tools.builtin import BashTool, EditFileTool, ReadFileTool, WriteFileTool
@@ -113,7 +113,8 @@ def _model_from(entry: Any, default: ModelSpec) -> ModelSpec:
     if isinstance(entry, dict) and isinstance(entry.get("name"), str):
         return ModelSpec(entry["name"], float(entry.get("price_in", default.price_in)),
                          float(entry.get("price_out", default.price_out)),
-                         entry.get("api_base"), entry.get("api_key_env"))
+                         entry.get("api_base"), entry.get("api_key_env"),
+                         entry.get("num_ctx"), entry.get("think"))
     raise ValueError("each model must be a provider/model string or an object with a 'name'")
 
 
@@ -363,6 +364,12 @@ def main(argv: Sequence[str] | None = None, env_file: str | Path | None = None) 
         if isinstance(exc.__cause__, EmptyResponse):
             print("hint: the model returned no text. Shared/free routers do this under load; "
                   "retry, pick a specific --model, or raise --max-tokens.", file=sys.stderr)
+        elif isinstance(exc.__cause__, ThinkingExhausted):
+            print("hint: the model spent its whole output limit thinking. Raise --max-tokens or set "
+                  "\"think\": false for that model in the models file.", file=sys.stderr)
+        elif isinstance(exc.__cause__, PromptTooLong):
+            print("hint: the prompt does not fit the model's context window. Raise that model's "
+                  "\"num_ctx\" in the models file.", file=sys.stderr)
         return 1
     except BudgetExceeded as exc:
         print(f"error: budget exhausted: {exc}", file=sys.stderr)

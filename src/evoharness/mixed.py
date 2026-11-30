@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-ALLOWED_FIELDS = {"name", "api_base", "api_key_env", "price_in", "price_out"}
+ALLOWED_FIELDS = {"name", "api_base", "api_key_env", "price_in", "price_out", "num_ctx", "think"}
 HOW_TO = ("the mixed preset needs four models (three solvers, then the judge): pass "
           "--models a,b,c,judge or --models-file PATH, set EVOHARNESS_MODELS_FILE, or create "
           "~/.config/evoharness/models.json with {\"mixed\": [...]}")
@@ -56,6 +56,21 @@ def _entry(k: int, raw: Any) -> dict[str, Any]:
             if not valid_price:
                 raise ValueError(f"mixed model {k}: '{key}' must be a finite, nonnegative number")
             out[key] = float(value)
+    for key in ("num_ctx", "think"):
+        if key not in raw:
+            continue
+        value = raw[key]
+        if key == "num_ctx":
+            ok = isinstance(value, int) and not isinstance(value, bool) and value > 0
+            what = "a positive integer"
+        else:
+            ok = isinstance(value, bool)
+            what = "true or false"
+        if not ok:
+            raise ValueError(f"mixed model {k}: '{key}' must be {what}")
+        if not out["name"].startswith("ollama_chat/"):
+            raise ValueError(f"mixed model {k}: '{key}' only applies to ollama_chat/ models")
+        out[key] = value
     return out
 
 

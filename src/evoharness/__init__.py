@@ -24,7 +24,9 @@ from .llm import (
     EmptyResponse,
     MockBackend,
     ModelSpec,
+    PromptTooLong,
     Response,
+    ThinkingExhausted,
     is_transient,
 )
 from .online import Experience, PromptUpdate, optimize_prompts
@@ -37,7 +39,8 @@ __all__ = [
     "APIBackend", "AgentError", "Attribution", "Backend", "BudgetExceeded", "CachedBackend",
     "DEFAULT_ROLES", "DistributionConfig", "DistributionResult", "EmptyResponse", "Evaluator",
     "Experience", "GAConfig", "GAResult", "Genome", "GraphDistribution", "HeldOutScore", "JudgeScorer",
-    "MockBackend", "ModelSpec", "PSOConfig", "ParticleSwarm", "PromptUpdate", "Response",
+    "MockBackend", "ModelSpec", "PSOConfig", "ParticleSwarm", "PromptTooLong", "PromptUpdate", "Response",
+    "ThinkingExhausted",
     "RoleSearchResult", "RunResult", "Task", "TaskScore", "TaskSplit", "bootstrap_ci",
     "canonical_number", "dag_shapley", "evaluate_frozen",
     "evolve", "exact_match", "extract_answer", "g_decode", "is_transient", "jfk_scores",
