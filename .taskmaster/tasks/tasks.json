@@ -233,10 +233,11 @@
         "description": "From the WP2 real run (docs/plans/reviews/2026-11-27-six-fixes/wp2-real-run-2026-11-28.md): a node's thinking text (<think> blocks, 15k chars) is passed to the next agent, and Ollama's default 4096-token context silently cuts long prompts from the front, so the judge lost the task. Strip thinking before passing outputs downstream; pass a context size to Ollama and fail loudly when a prompt exceeds it. Needs its own plan section + review. Also decide benchmark feasibility: 19 minutes per question on the rig with Colibri holding part of the GPU.",
         "details": "",
         "testStrategy": "",
-        "status": "pending",
+        "status": "in-progress",
         "dependencies": [],
         "priority": "high",
-        "subtasks": []
+        "subtasks": [],
+        "updatedAt": "2026-11-30T00:26:06.143Z"
       },
       {
         "id": 21,
@@ -258,23 +259,34 @@
         "testStrategy": "",
         "status": "pending",
         "dependencies": [
-          20
+          "20"
         ],
         "priority": "high",
+        "subtasks": []
+      },
+      {
+        "id": 23,
+        "title": "Benchmark run wrapper (Colibri + overnight voice-to-text pause/restore)",
+        "description": "Run wrapper that pauses Colibri (all modes) and dictation (overnight mode only) during benchmark runs and guarantees restore. Split out of task 20 by Ryan 2026-11-29.",
+        "details": "Codex r11 findings #1-#4. (#1) Guaranteed restore via an independent mechanism: state recorded before anything is stopped; recovery that works even if the wrapper is SIGKILLed (transient systemd-run --user timer/unit or watchdog, not a marker checked on next invocation); restore result verified; benchmark exit 0 must not hide a restore failure. (#2) Idempotent signal handling: defined exit codes for INT/TERM/HUP, wait for and terminate the benchmark child, cleanup runs once (no double restore on TERM then EXIT), tests that fail on continuing benchmarks and duplicate launches. (#3) Restore through the original owner (systemd unit via systemctl, Cinnamon autostart via its launcher), stop supervisors before children so nothing respawns, verify termination, verify readiness (Whisper loaded, dictation working, not just pgrep), account for Ollama holding GPU memory when Whisper restarts. (#4) Colibri stopped in ALL benchmark modes (day and overnight), restored afterwards; dictation stopped only in overnight mode. Also: mode/arg design, dry-run stubs, live check with Ryan present. Known facts: colibri-server is a systemd user unit; dictation is a Cinnamon autostart (voice_typer_tray.py -> voice_typer_whisper.py, plus scripts/stuck_key_watch.py), inactive voice-typer.service / voice-to-text.service units.",
+        "testStrategy": "",
+        "status": "pending",
+        "dependencies": [],
+        "priority": "medium",
         "subtasks": []
       }
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-11-29T20:31:48.428Z",
-      "taskCount": 21,
+      "lastModified": "2026-11-30T00:26:06.143Z",
+      "taskCount": 22,
       "completedCount": 14,
       "tags": [
         "master"
       ],
-      "created": "2026-11-29T20:41:07.960Z",
+      "created": "2026-11-30T00:26:11.767Z",
       "description": "Tasks for master context",
-      "updated": "2026-11-29T20:41:07.963Z"
+      "updated": "2026-11-30T00:26:11.771Z"
     }
   }
 }
