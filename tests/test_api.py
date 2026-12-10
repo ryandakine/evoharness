@@ -42,6 +42,77 @@ class APITests(unittest.TestCase):
         kw.setdefault('sleep', self.sleeps.append)
         return APIBackend(**kw)
 
+    def test_explicit_512_conflicts_with_extra_output_limit(self):
+        with self.assertRaisesRegex(ValueError, 'output limit'):
+            self.backend(max_tokens=512, extra_params={'max_completion_tokens': 40})
+        self.completion.assert_not_called()
+        backend = self.backend(extra_params={'max_completion_tokens': 40})
+        self.assertEqual(backend.max_tokens, 512)
+        backend.complete('q', ModelSpec('openai/x', 0, 0))
+        self.assertNotIn('max_tokens', self.completion.call_args.kwargs)
+
+    def test_different_explicit_output_aliases_are_rejected(self):
+        cases = [dict(max_tokens=40, extra_params={'max_tokens': 41}),
+                 dict(max_tokens=40, extra_params={'max_completion_tokens': 41}),
+                 dict(extra_params={'max_tokens': 40, 'max_completion_tokens': 41})]
+        for kw in cases:
+            with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, 'output limit'):
+                self.backend(**kw)
+        self.completion.assert_not_called()
+
+    def test_num_predict_conflicts_only_on_ollama_routes(self):
+        cases = [dict(max_tokens=512, extra_params={'num_predict': 40}),
+                 dict(extra_params={'max_tokens': 41, 'num_predict': 40}),
+                 dict(extra_params={'max_completion_tokens': 41, 'num_predict': 40})]
+        for kw in cases:
+            for route in ('ollama_chat/x', 'ollama/x'):
+                with self.subTest(kw=kw, route=route), self.assertRaisesRegex(ValueError, 'output limit'):
+                    self.backend(**kw).complete('q', ModelSpec(route, 0, 0))
+        self.completion.assert_not_called()
+        for kw in cases:
+            self.backend(**kw).complete('q', ModelSpec('openai/x', 0, 0))
+            self.assertEqual(self.completion.call_args.kwargs['num_predict'], 40)
+
+    def test_equal_output_aliases_are_accepted(self):
+        aliases = {'max_tokens': 40, 'max_completion_tokens': 40, 'num_predict': 40}
+        for route in ('ollama_chat/x', 'ollama/x', 'openai/x'):
+            with self.subTest(route=route):
+                backend = self.backend(max_tokens=40, extra_params=aliases)
+                backend.complete('q', ModelSpec(route, 0, 0))
+                params = self.completion.call_args.kwargs
+                self.assertEqual({k: params[k] for k in aliases}, aliases)
+                self.assertEqual(backend._output_limit(params), 40)
+
+    def test_extra_limit_values_are_validated_before_request(self):
+        for key in ('num_ctx', 'max_tokens', 'max_completion_tokens', 'num_predict'):
+            for value in (0, -1, True, False, 1.5, '512', [], {}):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, key):
+                    self.backend(extra_params={key: value})
+        self.completion.assert_not_called()
+
+    def test_output_limit_defaults_and_none(self):
+        cases = [({}, {'max_tokens': 512}, 512),
+                 ({'max_tokens': None}, {}, None),
+                 ({'max_tokens': None, 'extra_params': {'max_completion_tokens': 40}},
+                  {'max_completion_tokens': 40}, 40),
+                 ({'max_tokens': 40, 'extra_params': {'max_completion_tokens': None}},
+                  {'max_tokens': 40, 'max_completion_tokens': None}, 40)]
+        for alias in ('max_tokens', 'max_completion_tokens', 'num_predict'):
+            cases.append(({'extra_params': {alias: None}}, {alias: None}, None))
+        for kw, expected, limit in cases:
+            with self.subTest(kw=kw):
+                backend = self.backend(**kw)
+                backend.complete('q', ModelSpec('ollama_chat/x', 0, 0))
+                params = self.completion.call_args.kwargs
+                self.assertEqual({k: v for k, v in params.items()
+                                  if k in ('max_tokens', 'max_completion_tokens', 'num_predict')}, expected)
+                self.assertEqual(backend._output_limit(params), limit)
+
+    def test_none_extra_max_tokens_does_not_hide_explicit_constructor_limit(self):
+        backend = self.backend(max_tokens=40, extra_params={'max_tokens': None})
+        backend.complete('q', ModelSpec('openai/x', 0, 0))
+        self.assertEqual(self.completion.call_args.kwargs['max_tokens'], 40)
+
     def test_native_provider_and_usage_pricing(self):
         backend = self.backend()
         result = backend.complete('question', ModelSpec('provider/model', 2, 10), sample=8)

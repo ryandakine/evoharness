@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from evoharness import APIBackend, CachedBackend, ModelSpec, Response
-from evoharness.llm import PromptTooLong
+from evoharness.llm import EmptyResponse, PromptTooLong, ThinkingExhausted
 from evoharness.mixed import resolve_mixed_models, validate_mixed
 
 try:
@@ -25,7 +25,7 @@ REAL_OVERFLOW = {"error": json.dumps({"error": {
 
 
 class Stub:
-    """Counts and records POST bodies; answers /api/chat with a canned (status, body)."""
+    """Counts and records POST bodies; answers chat and generate with a canned (status, body)."""
 
     def __init__(self, status=200, body=None):
         self.status, self.body, self.requests = status, body, []
@@ -37,7 +37,7 @@ class Stub:
 
             def do_POST(self):
                 raw = self.rfile.read(int(self.headers.get("content-length", 0)))
-                if self.path.endswith(("/api/chat", "/chat/completions")):
+                if self.path.endswith(("/api/chat", "/api/generate", "/chat/completions")):
                     stub.requests.append(json.loads(raw))
                     status, body = stub.status, stub.body
                 else:
@@ -58,13 +58,19 @@ class Stub:
         self.server.server_close()
 
 
-def chat_ok(content="Answer: 18", prompt=39, out=5, done="stop"):
-    return {"model": "m", "created_at": "2026-01-01T00:00:00Z", "message": {"role": "assistant", "content": content},
+def chat_ok(content="Answer: 18", prompt=39, out=5, done="stop", thinking=None):
+    message = {"role": "assistant", "content": content}
+    if thinking is not None:
+        message["thinking"] = thinking
+    return {"model": "m", "created_at": "2026-01-01T00:00:00Z", "message": message,
             "done": True, "done_reason": done, "prompt_eval_count": prompt, "eval_count": out}
 
 
 @unittest.skipUnless(HAVE_LITELLM, "litellm not installed")
 class Wire(unittest.TestCase):
+    def setUp(self):
+        self.sleeps = []
+
     def serve(self, status=200, body=None):
         s = Stub(status, chat_ok() if body is None else body)
         self.addCleanup(s.close)
@@ -113,14 +119,114 @@ class Wire(unittest.TestCase):
 
     def test_generation_hitting_the_window_is_typed(self):
         s = self.serve(body=chat_ok("x" * 10, prompt=39, out=473, done="length"))
-        b = APIBackend(api_base=s.base, max_tokens=700, retries=2)
+        b = APIBackend(api_base=s.base, max_tokens=700, retries=2, sleep=self.sleeps.append)
         with self.assertRaises(PromptTooLong):
             b.complete("hi", ModelSpec("ollama_chat/m", 0, 0, num_ctx=512))
         self.assertEqual(len(s.requests), 1)
         s2 = self.serve(body=chat_ok("x" * 10, prompt=39, out=100, done="length"))
-        r = APIBackend(api_base=s2.base, max_tokens=100, retries=2).complete(
+        r = APIBackend(api_base=s2.base, max_tokens=100, retries=2, sleep=self.sleeps.append).complete(
             "hi", ModelSpec("ollama_chat/m", 0, 0, num_ctx=4096))
         self.assertEqual(r.output_tokens, 100)
+        self.assertEqual(self.sleeps, [])
+
+    def test_http_nested_thinking_is_rejected(self):
+        for route in ("ollama_chat/x", "ollama/x", "openai/x"):
+            for content in ("<think>outer<think>inner</think>SECRET",
+                            "<think>o<think>i</think>mid</think>SECRET2",
+                            "<think>a</think>ok", "<think>never closed SECRET3",
+                            "<think>a</think>mid<think>b</think>ok"):
+                with self.subTest(route=route, content=content):
+                    body = chat_ok(content)
+                    if route.startswith("ollama/"):
+                        body["response"] = body.pop("message")["content"]
+                    elif route.startswith("openai/"):
+                        body = {"id": "x", "object": "chat.completion", "created": 1, "model": "x",
+                                "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
+                                             "finish_reason": "stop"}],
+                                "usage": {"prompt_tokens": 39, "completion_tokens": 5, "total_tokens": 44}}
+                    s = self.serve(body=body)
+                    self.sleeps.clear()
+                    b = APIBackend(api_base=s.base + ("/v1" if route.startswith("openai/") else ""),
+                                   api_key="stub", sleep=self.sleeps.append)
+                    if "SECRET" in content:
+                        pattern = "malformed thinking" if "SECRET3" not in content else "no text or tool calls"
+                        with self.assertRaisesRegex(EmptyResponse, pattern) as cm:
+                            b.complete("hi", ModelSpec(route, 0, 0))
+                        self.assertNotIn("SECRET", str(cm.exception))
+                        self.assertEqual(len(s.requests), 3)
+                        self.assertEqual(self.sleeps, [1.0, 2.0])
+                    else:
+                        out = b.complete("hi", ModelSpec(route, 0, 0))
+                        self.assertEqual(out.text, "midok" if "mid" in content else "ok")
+                        self.assertEqual(len(s.requests), 1)
+                        self.assertEqual(self.sleeps, [])
+
+    def test_extra_params_num_ctx_exhaustion_is_not_retried(self):
+        s = self.serve(body=chat_ok("partial", prompt=39, out=473, done="length"))
+        b = APIBackend(api_base=s.base, max_tokens=700, extra_params={"num_ctx": 512}, sleep=self.sleeps.append)
+        with self.assertRaisesRegex(PromptTooLong, "during generation.*num_ctx 512"):
+            b.complete("hi", ModelSpec("ollama_chat/m", 0, 0))
+        self.assertEqual(len(s.requests), 1)
+        self.assertEqual(s.requests[0]["options"]["num_ctx"], 512)
+        self.assertEqual(self.sleeps, [])
+
+    def test_conflicting_explicit_num_ctx_fails_before_request(self):
+        s = self.serve()
+        b = APIBackend(api_base=s.base, extra_params={"num_ctx": 512}, sleep=self.sleeps.append)
+        with self.assertRaisesRegex(ValueError, "num_ctx"):
+            b.complete("hi", ModelSpec("ollama_chat/m", 0, 0, num_ctx=1024))
+        self.assertEqual(s.requests, [])
+        self.assertEqual(self.sleeps, [])
+
+    def test_effective_num_ctx_controls_empty_reply_classification(self):
+        s = self.serve(body=chat_ok("", thinking="ordinary reasoning", prompt=39, out=473, done="length"))
+        b = APIBackend(api_base=s.base, max_tokens=700, extra_params={"num_ctx": 512}, sleep=self.sleeps.append)
+        with self.assertRaises(PromptTooLong):
+            b.complete("hi", ModelSpec("ollama_chat/m", 0, 0))
+        self.assertEqual(len(s.requests), 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_extra_output_limit_beats_implicit_default_on_wire(self):
+        for alias in ("max_completion_tokens", "num_predict"):
+            with self.subTest(alias=alias):
+                s = self.serve(body=chat_ok("", thinking="ordinary reasoning", out=40, done="length"))
+                self.sleeps.clear()
+                b = APIBackend(api_base=s.base, extra_params={alias: 40}, sleep=self.sleeps.append)
+                with self.assertRaises(ThinkingExhausted):
+                    b.complete("hi", ModelSpec("ollama_chat/m", 0, 0))
+                self.assertEqual(len(s.requests), 1)
+                self.assertEqual(s.requests[0]["options"]["num_predict"], 40)
+                self.assertEqual(self.sleeps, [])
+
+
+@unittest.skipUnless(HAVE_LITELLM and os.environ.get("EVOHARNESS_OLLAMA"), "set EVOHARNESS_OLLAMA for live tests")
+class LiveOllama(unittest.TestCase):
+    def setUp(self):
+        self.sleeps = []
+
+    def test_live_oversized_prompt_raises_prompt_too_long(self):
+        b = APIBackend(api_base=os.environ["EVOHARNESS_OLLAMA"], sleep=self.sleeps.append)
+        with self.assertRaises(PromptTooLong):
+            b.complete("hello " * 1500, ModelSpec("ollama_chat/llama3.2:latest", 0, 0, num_ctx=512))
+        self.assertEqual(self.sleeps, [])
+
+    def test_live_generation_context_exhaustion_raises_prompt_too_long(self):
+        b = APIBackend(api_base=os.environ["EVOHARNESS_OLLAMA"], max_tokens=700, temperature=0,
+                       sleep=self.sleeps.append)
+        with self.assertRaisesRegex(PromptTooLong, "during generation"):
+            b.complete("Count from 1 to 400, writing every number. Do not skip any numbers.",
+                       ModelSpec("ollama_chat/llama3.2:latest", 0, 0, num_ctx=512))
+        self.assertEqual(self.sleeps, [])
+
+    def test_live_small_prompt_succeeds(self):
+        b = APIBackend(api_base=os.environ["EVOHARNESS_OLLAMA"], max_tokens=64, sleep=self.sleeps.append)
+        out = b.complete("Say hello.", ModelSpec("ollama_chat/llama3.2:latest", 0, 0, num_ctx=4096))
+        self.assertTrue(out.text.strip())
+        self.assertIsInstance(out.input_tokens, int)
+        self.assertIsInstance(out.output_tokens, int)
+        self.assertGreater(out.input_tokens, 0)
+        self.assertGreater(out.output_tokens, 0)
+        self.assertEqual(self.sleeps, [])
 
 
 def backend_with(api_base=None, **kw):
@@ -138,6 +244,27 @@ class Fingerprint(unittest.TestCase):
         with patch.dict(os.environ, env or {}, clear=False):
             b, _ = backend_with(**kw)
             return b.fingerprint(model or self.M)
+
+    def test_omitted_and_explicit_default_share_a_fingerprint(self):
+        self.assertEqual(self.fp(), self.fp(max_tokens=512))
+
+    def test_equal_num_ctx_sources_share_request_and_fingerprint(self):
+        model = ModelSpec("ollama_chat/m", 0, 0, num_ctx=512)
+        no_ctx = ModelSpec("ollama_chat/m", 0, 0)
+        plain, _ = backend_with()
+        extra, _ = backend_with(extra_params={"num_ctx": 512})
+        none, _ = backend_with(extra_params={"num_ctx": None})
+        for backend, spec in ((extra, model), (extra, no_ctx), (none, model)):
+            self.assertEqual(plain._params([], model), backend._params([], spec))
+            self.assertEqual(plain.fingerprint(model), backend.fingerprint(spec))
+
+    def test_extra_params_num_ctx_is_ignored_off_ollama_chat(self):
+        b, mod = backend_with(max_tokens=700, extra_params={"num_ctx": 512})
+        mod.completion.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="partial"), finish_reason="length")],
+            usage=SimpleNamespace(prompt_tokens=39, completion_tokens=473))
+        for route in ("openai/x", "ollama/x"):
+            self.assertEqual(b.complete("hi", ModelSpec(route, 0, 0)).text, "partial")
 
     def test_each_effective_setting_changes_the_fingerprint(self):
         base = self.fp(api_base="http://a")

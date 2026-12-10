@@ -228,11 +228,14 @@ def _overflow(model: ModelSpec, exc: BaseException) -> PromptTooLong:
                          "raise num_ctx for this model in the models file")
 
 
+_MAX_TOKENS_UNSET = object()
+
+
 class APIBackend:
     """Provider-neutral text completions through the optional LiteLLM SDK."""
 
     def __init__(self, *, api_base: str | None = None, api_key: str | None = None,
-                 max_tokens: int | None = 512, temperature: float | None = 0.7,
+                 max_tokens: int | None | object = _MAX_TOKENS_UNSET, temperature: float | None = 0.7,
                  timeout: float = 60.0, extra_params: dict | None = None,
                  retries: int = 2, retry_backoff: float = 1.0,
                  sleep: Callable[[float], None] = time.sleep):
@@ -248,7 +251,9 @@ class APIBackend:
         if retries < 0 or retry_backoff < 0:
             raise ValueError("retries and retry_backoff must be nonnegative")
         self.api_base, self._api_key = api_base, api_key
-        self.max_tokens, self.temperature, self.timeout = max_tokens, temperature, timeout
+        self._max_tokens_explicit = max_tokens is not _MAX_TOKENS_UNSET
+        self.max_tokens = max_tokens if self._max_tokens_explicit else 512
+        self.temperature, self.timeout = temperature, timeout
         self.retries, self.retry_backoff, self._sleep = retries, retry_backoff, sleep
         self.extra_params = dict(extra_params or {})
         # Routing is frozen here, once: LiteLLM reads OLLAMA_API_BASE and its api_base global at call
@@ -261,6 +266,15 @@ class APIBackend:
         if protected & self.extra_params.keys():
             raise ValueError("extra_params cannot override routing, credentials, messages, "
                              "streaming, timeout, or retries")
+        for key in ("num_ctx", "max_tokens", "max_completion_tokens", "num_predict"):
+            value = self.extra_params.get(key)
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value <= 0):
+                raise ValueError(f"extra_params {key} must be None or a positive integer")
+        limits = [self.extra_params.get(k) for k in ("max_tokens", "max_completion_tokens")]
+        if self._max_tokens_explicit:
+            limits.append(self.max_tokens)
+        if len({v for v in limits if isinstance(v, int) and not isinstance(v, bool)}) > 1:
+            raise ValueError("conflicting explicit output limits")
 
     def _api_base(self, model: ModelSpec) -> str | None:
         """The endpoint LiteLLM will actually use, from frozen inputs only."""
@@ -287,8 +301,14 @@ class APIBackend:
             params["tools"] = tools
             if tool_choice:
                 params["tool_choice"] = tool_choice
-        if self.max_tokens is not None:
-            params.setdefault("max_tokens", self.max_tokens)
+        if self.max_tokens is not None and (self._max_tokens_explicit or not
+                {"max_tokens", "max_completion_tokens", "num_predict"} & params.keys()):
+            params["max_tokens"] = self.max_tokens
+        # num_predict is an output alias only on Ollama; the route is not known in __init__.
+        if model.name.startswith(("ollama/", "ollama_chat/")) and params.get("num_predict") is not None:
+            for key in ("max_tokens", "max_completion_tokens"):
+                if params.get(key) is not None and params[key] != params["num_predict"]:
+                    raise ValueError("conflicting explicit output limits")
         if self.temperature is not None:
             params.setdefault("temperature", self.temperature)
         api_base = self._api_base(model)
@@ -298,6 +318,8 @@ class APIBackend:
             if model.think is not None:
                 params["think"] = model.think
             if model.num_ctx is not None:
+                if params.get("num_ctx") is not None and params["num_ctx"] != model.num_ctx:
+                    raise ValueError("conflicting explicit num_ctx values")
                 params["num_ctx"] = model.num_ctx
             # Fail loud instead of silently trimming the prompt or evicting its start mid-generation.
             params["extra_body"] = {**(params.get("extra_body") or {}), "truncate": False, "shift": False}
@@ -332,11 +354,14 @@ class APIBackend:
         settings = self._settings(model)
         for k in ("timeout", "num_retries", "stream"):
             settings.pop(k, None)
-        return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()
+        return hashlib.sha256(json.dumps({"policy": 2, "settings": settings},
+                                         sort_keys=True, default=str).encode()).hexdigest()
 
     @staticmethod
     def _output_limit(params: dict) -> int | None:
         for k in ("max_tokens", "max_completion_tokens", "num_predict"):
+            if k == "num_predict" and not params.get("model", "").startswith(("ollama/", "ollama_chat/")):
+                continue
             v = params.get(k)
             if isinstance(v, int) and not isinstance(v, bool):
                 return v
@@ -348,11 +373,13 @@ class APIBackend:
             raise EmptyResponse("model API returned no completion choices")
         choice = result.choices[0]
         msg = choice.message
+        reasoning = getattr(msg, "reasoning_content", None)
+        if isinstance(reasoning, str) and _THINK_TAG.search(reasoning):
+            raise EmptyResponse("model API returned malformed thinking; reply discarded")
         content = msg.content
         if isinstance(content, list):
             content = "".join(block.get("text", "") for block in content if isinstance(block, dict))
         raw = content if isinstance(content, str) else ""
-        reasoning = getattr(msg, "reasoning_content", None)
         thought = (bool(re.search(r"<think>", raw, re.IGNORECASE))
                    or (isinstance(reasoning, str) and bool(reasoning.strip())))
         resp = Response(raw, 0, 0, 0.0)  # strips thinking; reasoning_content is never read into output
@@ -380,12 +407,15 @@ class APIBackend:
         usable = isinstance(tin, int) and isinstance(tout, int) and tin >= 0 and tout >= 0
         empty = not text.strip() and not tool_calls
         limit = self._output_limit(params)
+        num_ctx = model.num_ctx
+        if num_ctx is None and model.name.startswith("ollama_chat/"):
+            num_ctx = params.get("num_ctx")
         # Deterministic failures first: they must not be mistaken for the transient empty reply.
-        if (usable and model.num_ctx is not None and tin + tout >= model.num_ctx
+        if (usable and num_ctx is not None and tin + tout >= num_ctx
                 and (limit is None or tout < limit)
                 and (getattr(choice, "finish_reason", None) == "length" or empty)):
             raise PromptTooLong(f"{model.name}: context window full during generation ({tin} prompt + {tout} "
-                                f"output tokens, num_ctx {model.num_ctx}); raise num_ctx for this model "
+                                f"output tokens, num_ctx {num_ctx}); raise num_ctx for this model "
                                 "in the models file")
         if empty:
             if thought and usable and limit is not None and tout >= limit:

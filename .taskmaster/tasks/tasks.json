@@ -130,7 +130,8 @@
         "status": "pending",
         "dependencies": [
           "20",
-          "22"
+          "22",
+          "24"
         ],
         "priority": "high",
         "subtasks": []
@@ -233,11 +234,11 @@
         "description": "From the WP2 real run (docs/plans/reviews/2026-11-27-six-fixes/wp2-real-run-2026-11-28.md): a node's thinking text (<think> blocks, 15k chars) is passed to the next agent, and Ollama's default 4096-token context silently cuts long prompts from the front, so the judge lost the task. Strip thinking before passing outputs downstream; pass a context size to Ollama and fail loudly when a prompt exceeds it. Needs its own plan section + review. Also decide benchmark feasibility: 19 minutes per question on the rig with Colibri holding part of the GPU.",
         "details": "",
         "testStrategy": "",
-        "status": "in-progress",
+        "status": "done",
         "dependencies": [],
         "priority": "high",
         "subtasks": [],
-        "updatedAt": "2026-11-30T00:26:06.143Z"
+        "updatedAt": "2026-11-30T00:49:08.762Z"
       },
       {
         "id": 21,
@@ -274,19 +275,30 @@
         "dependencies": [],
         "priority": "medium",
         "subtasks": []
+      },
+      {
+        "id": 24,
+        "title": "Task 20 fix: malformed split-off thinking, effective num_ctx and output limit, live Ollama tests",
+        "description": "Build docs/plans/2026-12-10-task20-fix-plan.md (F1-F4, amendments A1-A9 win). Answers Codex review r13 of da4c0c5. Neon code review before commit, Codex after.",
+        "details": "",
+        "testStrategy": "",
+        "status": "in-progress",
+        "dependencies": [],
+        "priority": "high",
+        "subtasks": [],
+        "updatedAt": "2026-12-10T20:14:56.287Z"
       }
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-11-30T00:26:06.143Z",
-      "taskCount": 22,
-      "completedCount": 14,
+      "lastModified": "2026-12-10T20:14:56.287Z",
+      "taskCount": 24,
+      "completedCount": 15,
       "tags": [
         "master"
       ],
-      "created": "2026-11-30T00:26:11.767Z",
-      "description": "Tasks for master context",
-      "updated": "2026-11-30T00:26:11.771Z"
+      "created": "2026-12-10T20:14:59.349Z",
+      "description": "Tasks for master context"
     }
   }
 }
