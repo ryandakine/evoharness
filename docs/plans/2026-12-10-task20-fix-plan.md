@@ -284,7 +284,7 @@ Source: Gemini Neon plan review, `reviews/2026-11-27-six-fixes/r22-neon-task20-f
 | Post-fix fake-server probe | LiteLLM 1.110.2, three routes: both nested cases rejected as malformed thinking; `ok` and `midok` preserved |
 | Three live tests through rig SSH tunnel | 3 passed, Ollama 0.32.5, `llama3.2:latest`, 11.7 s |
 | Gemini Neon code review before commit — round 1 | r23: COMMIT, no HIGH or MEDIUM; three LOW recorded under KNOWN LIMITS |
-| Claude-managed commit | pending |
-| Codex verification-only review after commit — round 2 | pending |
-| Benchmark readiness | pending |
+| Claude-managed commit | 36cf10a, local |
+| Codex verification-only review after commit — round 2 | r24: PUSH; all four r13 findings fixed; one LOW (no fingerprint assertion for output-limit aliases, behaviour correct by probe) kept as a known limit. Its sandbox could not run the full suite. Review rounds closed. |
+| Benchmark readiness | Task 20 fix done; benchmark still waits on Taskmaster 22 |
 
