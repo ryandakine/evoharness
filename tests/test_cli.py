@@ -193,6 +193,42 @@ class Command(unittest.TestCase):
         self.assertIn("'needs_models' must be a nonnegative integer", err)
         self.completion.assert_not_called()
 
+    def test_mixed_template_via_spec_rejects_duplicate_models_before_any_model_call(self):
+        spec = dict(PRESETS["mixed"], models=["ollama/m"] * 4,
+                    nodes=[{"role": k, "model": k} for k in range(4)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.json"
+            path.write_text(json.dumps(spec), encoding="utf-8")
+            code, _, err = self.run_cli("--model", "default/m", "--spec", str(path), "--prompt", "p")
+        self.assertEqual(code, 2)
+        self.assertIn("this swarm needs 4 different models, one per agent", err)
+        self.completion.assert_not_called()
+
+    def test_mixed_template_via_spec_rejects_judge_alias_before_any_model_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.json"
+            for judge in ("ollama_chat/m", "OLLAMA_CHAT/M"):
+                with self.subTest(judge=judge):
+                    self.completion.reset_mock()
+                    spec = dict(PRESETS["mixed"], models=["ollama/m", "ollama/b", "ollama/c", judge],
+                                nodes=[{"role": k, "model": k} for k in range(4)])
+                    path.write_text(json.dumps(spec), encoding="utf-8")
+                    code, _, err = self.run_cli("--model", "default/m", "--spec", str(path), "--prompt", "p")
+                    self.assertEqual(code, 2)
+                    self.assertIn("this swarm needs 4 different models, one per agent", err)
+                    self.completion.assert_not_called()
+
+    def test_mixed_template_via_spec_rejects_disconnected_models_before_any_model_call(self):
+        spec = dict(PRESETS["mixed"], models=["a", "b", "c", "d"], edges=[],
+                    nodes=[{"role": k, "model": k} for k in range(4)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.json"
+            path.write_text(json.dumps(spec), encoding="utf-8")
+            code, _, err = self.run_cli("--model", "default/m", "--spec", str(path), "--prompt", "p")
+        self.assertEqual(code, 2)
+        self.assertIn("this swarm needs 4 different models, one per agent", err)
+        self.completion.assert_not_called()
+
     def test_mixed_template_via_spec_routes_four_different_models(self):
         spec = dict(PRESETS["mixed"], models=["a", "b", "c", "d"],
                     nodes=[{"role": k, "model": k} for k in range(4)])

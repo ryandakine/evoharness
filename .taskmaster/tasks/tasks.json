@@ -246,11 +246,11 @@
         "description": "Build docs/plans/2026-11-29-wp2-fix-plan-v2.md exactly: F1 identity by model name, F2 wrapper forwards empty model flags, F3 no user value in the not-set error, F4 needs_models enforced in load_spec, F5 price overflow, F6 tighter tests, F7 README. Plan reviewed r13 Neon, r14+r16 Codex. Neon code review before commit, Codex after.",
         "details": "",
         "testStrategy": "",
-        "status": "in-progress",
+        "status": "done",
         "dependencies": [],
         "priority": "high",
         "subtasks": [],
-        "updatedAt": "2026-11-29T20:31:48.427Z"
+        "updatedAt": "2026-12-11T02:16:49.105Z"
       },
       {
         "id": "22",
@@ -291,9 +291,9 @@
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-12-10T20:31:11.481Z",
+      "lastModified": "2026-12-11T02:16:49.105Z",
       "taskCount": 24,
-      "completedCount": 16,
+      "completedCount": 17,
       "tags": [
         "master"
       ]

@@ -15,7 +15,7 @@ from . import __version__
 from .executor import AgentError, RunResult, Task, run_genome
 from .genome import Genome
 from .llm import APIBackend, BudgetExceeded, EmptyResponse, ModelSpec, PromptTooLong, ThinkingExhausted
-from .mixed import resolve_mixed_models
+from .mixed import _identity, resolve_mixed_models
 from .tools.base import ExecutionContext, ToolRegistry, ToolResult
 from .tools.builtin import BashTool, EditFileTool, ReadFileTool, WriteFileTool
 from .tools.mcp import MCPConfigLoader, MCPToolAdapter, get_mcp_pool
@@ -74,7 +74,7 @@ PRESETS: dict[str, dict[str, Any]] = {
         "edges": [[0, 3], [1, 3], [2, 3]],
     },
     # Same graph as 'committee'. The CLI assigns four models (see mixed.py), one per agent;
-    # loading this template as a spec also requires four distinct model indices on its nodes.
+    # loading this template as a spec also requires four distinct models on its active nodes.
     "mixed": {
         "description": "Committee on different models: three solvers, then a judge that is none of them.",
         "roles": [
@@ -154,8 +154,10 @@ def load_spec(data: dict[str, Any], default_model: ModelSpec) -> tuple[Genome, l
     needs_models = data.get("needs_models", 0)
     if isinstance(needs_models, bool) or not isinstance(needs_models, int) or needs_models < 0:
         raise ValueError("'needs_models' must be a nonnegative integer")
-    if len(set(node_models)) < needs_models:
-        raise ValueError(f"this swarm needs {needs_models} different models, one per agent")
+    if needs_models:
+        identities = {_identity({"name": models[node_models[k]].name}) for k in genome.active_nodes()}
+        if len(identities) < needs_models:
+            raise ValueError(f"this swarm needs {needs_models} different models, one per agent")
     return genome, roles, models
 
 
