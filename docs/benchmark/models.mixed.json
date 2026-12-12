@@ -16,7 +16,7 @@
       "num_ctx": 2048
     },
     {
-      "name": "ollama_chat/gemma3:4b",
+      "name": "ollama_chat/gemma3:4B",
       "think": false,
       "num_ctx": 4096
     }
