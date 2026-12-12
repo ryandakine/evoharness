@@ -419,6 +419,41 @@ Reviews: `reviews/2026-11-27-six-fixes/r27-neon-wp1-amendment.md` (Gemini Neon, 
 - r28 drift 3 (drop the stop for Ryan before the test run): kept. The test run is long, unattended, and stops his voice typing; he sees the development scores, timings and projection first.
 - r27 "cut the repeated sections": not done; the text above is left as written and this section wins.
 
+## Fix note after the first code review (2026-12-12)
+
+Source: Gemini Neon code review of the uncommitted runner, `reviews/2026-11-27-six-fixes/r29-neon-code-wp1-runner.md`, COMMIT AFTER FIXES (4 HIGH, 5 MEDIUM, 7 LOW). Round 1 of 2. Rule for the builder: each item gets a failing test first; an item that cannot be reproduced is dropped and recorded here, not fixed on trust.
+
+**To fix (file `benchmarks/run.py` unless noted; tests in `tests/test_benchmark.py`)**
+
+- **X1 (r29 H1, M8, (a)1). Cache-reuse numbers and the replay proof.** Count a response-cache hit when a saved record is served. `--phase replay` must go through `run_genome`, the node cache and the saved records, not stop at saved outcomes, and must write its own logs under a `replay/` folder, never into the measured run's files. Test: after a timed run, replay reports the expected node-cache hits for E, 150 reused vote calls for B5, zero provider calls, and leaves the measured logs byte-identical.
+- **X2 (r29 H2). The prompt-fit gate.** `validate_fit` fails when there are no attempts, and applies `input_tokens + max_tokens + 256 <= num_ctx` to every attempt that reports input tokens, including attempts that ended in an error. Test: an overflowing prompt that ends in `ThinkingExhausted` or `EmptyResponse` fails the gate.
+- **X3 (r29 H3). A model that leaves the GPU mid-call.** A residency failure raised during a call is a distinct error that calibration and the base-fit loop catch, so calibration steps to the next context (owner decision O3) and base-fit marks the candidate ineligible (C3). Everywhere else it still stops the run. Test: a fake server that reports partial GPU only after a real prompt.
+- **X4 (r29 H4). No evidence from a call that ran partly on the processor.** The residency check finishes before the call's record is saved; a failed check saves nothing as a completed call, in the records file or the response cache. Test: after such a failure, resume and replay find no usable record for that call.
+- **X5 (r29 M5). The 5% output-limit check** is evaluated per arm and role, and failed calibration probes do not feed it.
+- **X6 (r29 M6). Context order.** Once a context fails prompt fit, no smaller context is tried for that model. If base-fit would lower a model's context, stop and require recalibration.
+- **X7 (r29 M7, (a)3). A-best rows carry `arm: "A-best"`,** and a decision that says A-best exists is incomplete without A-best timing. Kept as built: A-best also appears when the top scorer is ineligible as base under C3, so the strongest single model is always in the table.
+- **X8 (r29 M9). A transient error is not a fit failure.** A probe that fails only through `EmptyResponse` or timeouts stops with a message for the operator; it does not move to another context or disqualify a candidate.
+- **X9 (r29 (a)2, (a)4). Decision file and report.** `dev-decision.json` links the timing run's evidence files. `RESULTS.md` states the Holm-corrected headline in words.
+- **X10 (r29 (a)5, (a)6). Tests and guard.** One test mixes failing and passing questions in the same arm, for A and B5 as well, through `APIBackend` retries. The start-up guard also checks `numeric_key`.
+- **X11 (r29 (b), L13, L15, L16; small, done in the same pass).** `.gitignore` stops ignoring `tasks.jsonl`, `dataset.json`, `dev-decision.json`, `results.json` and `RESULTS.md` (WP1 stores them in the repo); caches, logs and records stay ignored. Smoke reports go to a `smoke/` folder so they cannot overwrite a timed run's report. The GPU watcher polls about once a second with a 5-second request timeout and no `fsync` per reading, and `unload` waits a few seconds for the server to release the model. An error whose class name contains "timeout" counts as a timeout.
+
+**KNOWN LIMITS (r29 items not fixed)**
+
+- (a)1: response caches are named per phase (`cache-<hash>-<phase>.jsonl`), not one file per hash.
+- (b): the `--attended-services-stopped` flag and the records file beside the response cache are kept; every-arm-versus-vote comparisons are kept and labelled exploratory.
+- L10: asking for B5 without B3 shows B3 in some tables and not others. L11: role text with `|` or a newline breaks a table row. L12: E's model list prints in hash order. L14: B5's first-ten ETA includes B3's time.
+
+**Review.** Round 2 is verification only: Gemini Neon on the fix diff before the commit.
+
+**Result of round 2 (2026-12-12).** Fixes built by Codex, a failing test first for each; laptop: 422 passed, 3 skipped, ruff clean. Gemini Neon verification, `reviews/2026-11-27-six-fixes/r30-neon-verify-wp1-runner.md`: X1-X4 and X6-X11 fixed, X5 partly; verdict COMMIT AFTER FIXES for two MEDIUM regressions and three LOW. The two-round cap is reached, so these are recorded, not fixed, and the code is committed as reviewed. A third round needs the owner's OK.
+
+**KNOWN LIMITS from round 2 (all in calibration and base-fit, which are attended runs)**
+
+- r30 M1: a failed or timed-out request to the server's loaded-models list during a call is treated as "model left the GPU", so calibration would lower the context or base-fit would disqualify a candidate. Operator check: any context step-down or disqualification must be matched to a GPU reading that actually shows processor use; otherwise rerun the phase.
+- r30 M2: for a model calibrated at 2048, base-fit tries 2048, then 8192, and stops without trying 4096. Today this only concerns `qwen3:8b`, which was measured not to fit the card at 4096, so the outcome is the same.
+- r30 L3: an overflowing probe that also hits the output limit can push the limit to 1024 (X5 partly fixed). r30 L4: on replay, B5's reuse count includes B3's (400, not 250); measured runs are unaffected.
+- r30 L5 (smoke outputs not ignored): fixed, one line in `.gitignore`.
+
 ## Review trail
 
 | Step | Status |
@@ -426,7 +461,7 @@ Reviews: `reviews/2026-11-27-six-fixes/r27-neon-wp1-amendment.md` (Gemini Neon, 
 | Outside plan review 1 | r27 Gemini Neon, GO WITH CHANGES |
 | Outside plan review 2 | r28 Codex (fresh session), GO WITH CHANGES |
 | Resolve both reviews and record accepted amendment | done 2026-12-12: Amendments section (O1-O3, C1-C19) |
-| Taskmaster 11 builds the reviewed amendment | pending |
+| Taskmaster 11 builds the reviewed amendment | built by Codex in two sessions; laptop: 364 passed, 3 skipped; ruff clean. Code review round 1: r29 Gemini Neon, COMMIT AFTER FIXES; see the Fix note |
 | Offline tests and repository checks | pending |
 | Development fit, selection, cache proof, and whole-arm timing | pending |
 | Completed `dev-decision.json` reviewed by Ryan | pending |

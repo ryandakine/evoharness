@@ -57,3 +57,18 @@ node_modules/
 # Task files
 # tasks.json
 # tasks/ 
+
+# Benchmark execution caches and evidence
+benchmarks/gsm8k/cache-*.jsonl
+benchmarks/gsm8k/calls-*.jsonl
+benchmarks/gsm8k/records-*.jsonl
+benchmarks/gsm8k/outcomes-*.jsonl
+benchmarks/gsm8k/sessions-*.jsonl
+benchmarks/gsm8k/gpu-*.jsonl
+benchmarks/gsm8k/node-hits-*.jsonl
+benchmarks/gsm8k/LICENSE.gsm8k
+benchmarks/gsm8k/calibration.json
+benchmarks/gsm8k/replay/
+benchmarks/gsm8k/*.json.tmp
+!benchmarks/gsm8k/tasks.jsonl
+benchmarks/gsm8k/smoke/

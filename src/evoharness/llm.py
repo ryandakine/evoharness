@@ -238,7 +238,8 @@ class APIBackend:
                  max_tokens: int | None | object = _MAX_TOKENS_UNSET, temperature: float | None = 0.7,
                  timeout: float = 60.0, extra_params: dict | None = None,
                  retries: int = 2, retry_backoff: float = 1.0,
-                 sleep: Callable[[float], None] = time.sleep):
+                 sleep: Callable[[float], None] = time.sleep,
+                 attempt_observer: Callable[[dict[str, Any]], None] | None = None):
         try:
             litellm = importlib.import_module("litellm")
         except ModuleNotFoundError as exc:
@@ -255,6 +256,7 @@ class APIBackend:
         self.max_tokens = max_tokens if self._max_tokens_explicit else 512
         self.temperature, self.timeout = temperature, timeout
         self.retries, self.retry_backoff, self._sleep = retries, retry_backoff, sleep
+        self.attempt_observer = attempt_observer
         self.extra_params = dict(extra_params or {})
         # Routing is frozen here, once: LiteLLM reads OLLAMA_API_BASE and its api_base global at call
         # time, and the global overrides a per-call api_base. Request and cache fingerprint both use
@@ -367,11 +369,15 @@ class APIBackend:
                 return v
         return None
 
-    def _once(self, params: dict, model: ModelSpec) -> Response:
+    def _once(self, params: dict, model: ModelSpec, observed: dict | None = None) -> Response:
         result = self._completion(**params)
         if not getattr(result, "choices", None):
             raise EmptyResponse("model API returned no completion choices")
         choice = result.choices[0]
+        if observed is not None:
+            observed["finish_reason"] = getattr(choice, "finish_reason", None)
+            observed["finish_reason_unavailable"] = (
+                None if observed["finish_reason"] is not None else "provider omitted finish reason")
         msg = choice.message
         reasoning = getattr(msg, "reasoning_content", None)
         if isinstance(reasoning, str) and _THINK_TAG.search(reasoning):
@@ -404,6 +410,11 @@ class APIBackend:
 
         usage = getattr(result, "usage", None)
         tin, tout = getattr(usage, "prompt_tokens", None), getattr(usage, "completion_tokens", None)
+        if observed is not None:
+            for key, value in (("input_tokens", tin), ("output_tokens", tout)):
+                valid = isinstance(value, int) and value >= 0
+                observed[key] = value if valid else None
+                observed[key + "_unavailable"] = None if valid else "provider omitted valid token usage"
         usable = isinstance(tin, int) and isinstance(tout, int) and tin >= 0 and tout >= 0
         empty = not text.strip() and not tool_calls
         limit = self._output_limit(params)
@@ -426,6 +437,52 @@ class APIBackend:
             raise ValueError("model API omitted valid token usage; cannot report inference cost")
         return Response(text, tin, tout, price(model, tin, tout), tool_calls=tool_calls)
 
+    def _observed(self, params: dict, model: ModelSpec, sample: int) -> Response:
+        """Buffer metadata until the logical call ends; never retain rejected content.
+
+        Observer exceptions propagate outside the retry boundary. The default path below
+        remains unchanged. Per-call state is local, including for concurrent callers.
+        Diagnostics deliberately omit provider exception text, which may contain secrets.
+        """
+        started, records = time.monotonic(), []
+        fingerprint = self.fingerprint(model)
+        prompt_id = hashlib.sha256(json.dumps(params["messages"], sort_keys=True).encode()).hexdigest()
+        try:
+            for attempt in range(self.retries + 1):
+                rec = dict(model=model.name, sample=sample, fingerprint=fingerprint, prompt_id=prompt_id,
+                           attempt=attempt + 1, reply=None, reply_unavailable="no accepted response",
+                           error_class=None, diagnostic=None, retry_delay=0.0, retry_wait_seconds=0.0)
+                for key in ("input_tokens", "output_tokens", "finish_reason"):
+                    rec[key], rec[key + "_unavailable"] = None, "validation boundary not reached"
+                tick = time.monotonic()
+                try:
+                    response = self._once(params, model, rec)
+                except Exception as exc:
+                    rec["attempt_seconds"] = time.monotonic() - tick
+                    overflow = "exceed_context_size_error" in str(exc)
+                    rec["error_class"] = "PromptTooLong" if overflow else type(exc).__name__
+                    rec["diagnostic"] = "provider attempt rejected: " + rec["error_class"]
+                    retry = (attempt < self.retries and not overflow
+                             and not isinstance(exc, (PromptTooLong, ThinkingExhausted)) and is_transient(exc))
+                    rec["retry_delay"] = self.retry_backoff * 2 ** attempt if retry else 0.0
+                    records.append(rec)
+                    if overflow and not isinstance(exc, (PromptTooLong, ThinkingExhausted)):
+                        raise _overflow(model, exc) from exc
+                    if not retry:
+                        raise
+                    waiting = time.monotonic()
+                    self._sleep(rec["retry_delay"])
+                    rec["retry_wait_seconds"] = time.monotonic() - waiting
+                else:
+                    rec.update(attempt_seconds=time.monotonic() - tick, reply=response.text, reply_unavailable=None)
+                    records.append(rec)
+                    return response
+        finally:
+            elapsed = time.monotonic() - started
+            for rec in records:
+                rec.update(attempt_count=len(records), logical_seconds=elapsed)
+                self.attempt_observer(rec)
+
     def complete_messages(
         self,
         messages: list[dict[str, Any]],
@@ -435,6 +492,8 @@ class APIBackend:
         tool_choice: str | None = None,
     ) -> Response:
         params = self._params(messages, model, tools=tools, tool_choice=tool_choice)
+        if self.attempt_observer is not None:
+            return self._observed(params, model, sample)
         attempt = 0
         while True:
             try:
