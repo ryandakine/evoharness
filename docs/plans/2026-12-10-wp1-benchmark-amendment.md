@@ -536,7 +536,8 @@ These are product changes with their own fix plan, not runner fixes. Official de
 | Code review round 2 | r30 Gemini Neon, COMMIT AFTER FIXES; two MEDIUM and three LOW recorded as known limits |
 | Round 3 (owner OK 2026-12-12) | Z1 to Z3 built by Codex; r31 Gemini Neon, COMMIT; one LOW recorded as a known limit |
 | Offline tests and repository checks | laptop: 441 passed, 4 skipped; ruff clean |
-| Development fit, selection, cache proof, and whole-arm timing | pending |
+| Live check of commit `2c08b3a` on the rig (2026-12-12 09:27 to 09:32) | opt-in live model-load test passed; official smoke run, five questions, six arms: 90 calls, no errors, no retries |
+| Development fit, selection, cache proof, and whole-arm timing | pending: waits for the owner's decision on the three scoring findings |
 | Completed `dev-decision.json` reviewed by Ryan | pending |
 | Taskmaster 23 wrapper readiness and integration check | pending |
 | Ryan’s decision before the test run | pending |
