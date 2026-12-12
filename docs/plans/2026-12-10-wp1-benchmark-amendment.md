@@ -465,6 +465,66 @@ Source: Gemini Neon code review of the uncommitted runner, `reviews/2026-11-27-s
 - r30 L3: an overflowing probe that also hits the output limit can push the limit to 1024 (X5 partly fixed). r30 L4: on replay, B5's reuse count includes B3's (400, not 250); measured runs are unaffected.
 - r30 L5 (smoke outputs not ignored): fixed, one line in `.gitignore`.
 
+## Third round (owner OK 2026-12-12): what the first live run found
+
+Ryan, 2026-12-12: "Ok for third round." Scope he was given: the model-load fix, the two MEDIUM items left from review r30, and anything else a live run on the rig turns up.
+
+**What happened.** The first real run (`--phase smoke`, rig, voice typing stopped) ended after one question with "GPU residency failed; measured run invalid" while the model was fully on the card.
+
+**Cause, proven by probe on the rig (Ollama 0.32.5, `llama3.2`, loaded-model list polled every 0.1 s during the first call after a load):**
+
+| Model loaded with | First real call sends | Polls that saw an empty list | Reload |
+|---|---|---|---|
+| `/api/generate`, `num_ctx` only (what `live_stage` does) | `num_ctx` only | 0 | no |
+| same | + `num_predict`, `temperature` | 0 | no |
+| same | + `think: false` | 0 | no |
+| same | + `truncate: false`, `shift: false` | 25 | yes, 2.7 s |
+| `/api/chat`, empty messages, `truncate: false`, `shift: false` | everything a real call sends | 0 | no |
+
+Every real call sends `truncate: false` and `shift: false` (the Task 20 fail-loud settings). A model loaded without them is reloaded on the first call, the server lists no loaded model for about 2.7 seconds, and the residency check reads that as a failure. No offline test could show this.
+
+**Diagnostic run (not evidence).** A wrapper outside the repo replaced only the load step with the last row of the table and ran the unchanged runner into a scratch folder on the rig: smoke passed (105 calls, six arms, no errors), calibration passed (settled on 1024 output tokens; contexts 4096 / 4096 / 2048 / 4096; largest judge prompt 2,402 tokens). Selection and timing diagnostics were started the same morning; anything they find is added below before the build.
+
+**To fix (`benchmarks/run.py`; tests in `tests/test_benchmark.py`; a failing test first for each)**
+
+- **Z1. Load a model the way a real call uses it.** `live_stage` loads through `/api/chat` with an empty message list, `keep_alive: -1`, `options.num_ctx`, top-level `truncate: false` and `shift: false`, and top-level `think` when the model spec sets it. The residency check after the load is unchanged. Offline test: the load request's path and body carry those fields. Opt-in live test (skipped unless `EVOHARNESS_OLLAMA` is `http://localhost:11434`, so it runs only on the rig): after `live_stage`, one real call through `APIBackend` with the loaded-model list polled every 0.1 s never sees an empty list.
+- **Z2 (r30 M1). Only a real residency reading is a residency failure.** In the per-call watcher, a `ValueError` from `check_residency` becomes `ResidencyError`; any other failure (timeout, connection error) stops the run as an `EvidenceError` for the operator and does not make calibration lower a context or base-fit disqualify a candidate.
+- **Z3 (r30 M2). Base-fit tries every allowed context.** When a context fails on GPU residency during base-fit, smaller contexts not yet tried and above the prompt floor are still tried; the candidate is ruled out only when none is left.
+
+**Not in this round:** r30 L3 and L4 stay KNOWN LIMITS.
+
+**Stated limit seen live.** At 1024 output tokens, `qwen3.5-abliterated:4B` in the "different approach" solver role still stopped at the limit on 10-12% of the 50 development questions (it writes long explanations; it is not thinking text). Per C10 the limit is raised once only, so this stays, is recorded as `output_limit_still_high`, and shows in the per-role table of `RESULTS.md`.
+
+**Selection and timing diagnostics (same wrapper, not evidence; rig, 2026-12-12 07:28 to 09:05).** Both phases ended without a fault, so no runner change beyond Z1 to Z3 came out of them. GPU and cache checks passed; 1,050 calls, no agent errors, no retries.
+
+| Run on the 50 development questions | Correct | Whole-arm time |
+|---|---|---|
+| `llama3.2` alone | 40 | |
+| `qwen3.5-abliterated:4B` alone (arm A: the base under the 90% rule) | 43 | 142 s |
+| `qwen3:8b` alone (best-model reference row) | 48 | 156 s |
+| `gemma3:4B` alone | 47 | |
+| B3, vote of three | 47 | 413 s |
+| B5, vote of five (time includes the B3 samples) | 47 | 696 s |
+| C, committee on the base model | 28 | 1,036 s |
+| D, debate on the base model | 43 | 864 s |
+| E, mixed committee | 42 | 828 s |
+
+The 90% rule passed over the two models above 45 of 50. Projection for the 200 test questions: 14,888 s (4.1 hours), an upper bound. Judge slot: `qwen3:8b` scored highest but runs at a 2,048-token context and judge prompts measured up to 2,402 tokens in calibration and 2,572 in the timing run, so the judge is the next model, `gemma3:4B`, which is already last in `docs/benchmark/models.mixed.json`.
+
+**Found in the saved answers, outside the runner (owner decision pending; nothing changed).** Three behaviours of `src/evoharness` score right answers as wrong:
+
+1. **The judge names a solver.** The reply ends "Answer: Agent 1", `extract_answer` returns "Agent 1" and the number read is 1. Arm C: 12 of 50, plus 2 where the right number is followed by "(Agent 0 ...)". Arm E: 4 of 50. The judge instruction in the `committee` and `mixed` presets says "decide" without saying that the answer to the task is wanted.
+2. **"Answer:" followed by a line break.** With the number on the next line, `extract_answer` returns blank. Arm D: 2 of 50 (5 of 50 in the base-fit probe).
+3. **Thousands written with a narrow no-break space** ("14 000", U+202F). `canonical_number` reads only the last group. Arm A on the base model: 1 of 50; arm C: 2; arm D: 1.
+
+These are product changes with their own fix plan, not runner fixes. Official development runs wait for the owner's decision, because fixing any of them changes the scores.
+
+**Result of round 3 (2026-12-12).** Z1 to Z3 built by Codex, a failing test first for each; laptop: 441 passed, 4 skipped, ruff clean. One Gemini Neon check, `reviews/2026-11-27-six-fixes/r31-neon-round3-wp1-runner.md`: Z1, Z2 and Z3 fixed; one LOW; verdict COMMIT. No further round without the owner's OK.
+
+**KNOWN LIMIT from round 3**
+
+- r31 LOW (checked against the code): for a candidate calibrated at 4096 whose base-fit probe fails at 4096 without a prompt overflow, a GPU residency failure at 8192 now moves on to 2048 and stops the run with "base-fit would lower context; full recalibration required before selection" instead of ruling the candidate out. The stop is loud and the operator recalibrates.
+
 ## Review trail
 
 | Step | Status |
@@ -473,7 +533,9 @@ Source: Gemini Neon code review of the uncommitted runner, `reviews/2026-11-27-s
 | Outside plan review 2 | r28 Codex (fresh session), GO WITH CHANGES |
 | Resolve both reviews and record accepted amendment | done 2026-12-12: Amendments section (O1-O3, C1-C19) |
 | Taskmaster 11 builds the reviewed amendment | built by Codex in two sessions; laptop: 364 passed, 3 skipped; ruff clean. Code review round 1: r29 Gemini Neon, COMMIT AFTER FIXES; see the Fix note |
-| Offline tests and repository checks | pending |
+| Code review round 2 | r30 Gemini Neon, COMMIT AFTER FIXES; two MEDIUM and three LOW recorded as known limits |
+| Round 3 (owner OK 2026-12-12) | Z1 to Z3 built by Codex; r31 Gemini Neon, COMMIT; one LOW recorded as a known limit |
+| Offline tests and repository checks | laptop: 441 passed, 4 skipped; ruff clean |
 | Development fit, selection, cache proof, and whole-arm timing | pending |
 | Completed `dev-decision.json` reviewed by Ryan | pending |
 | Taskmaster 23 wrapper readiness and integration check | pending |

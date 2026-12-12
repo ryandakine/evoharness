@@ -243,8 +243,11 @@ def live_stage(model):
     unload()
     if model is None:
         return
-    ollama('/api/generate', {'model': model.name.split('/', 1)[1], 'prompt': '', 'keep_alive': -1,
-                             'options': {'num_ctx': model.num_ctx}, 'stream': False})
+    payload = dict(model=model.name.split('/', 1)[1], messages=[], keep_alive=-1,
+                   options={'num_ctx': model.num_ctx}, truncate=False, shift=False, stream=False)
+    if model.think is not None:
+        payload['think'] = model.think
+    ollama('/api/chat', payload)
     check_residency(ollama('/api/ps'), model.name.split('/', 1)[1], model.num_ctx)
 
 
@@ -363,7 +366,11 @@ class Runner:
 
         def check():
             try:
-                reading = check_residency(ollama('/api/ps', timeout=5), model.name.split('/', 1)[1], model.num_ctx)
+                data = ollama('/api/ps', timeout=5)
+                try:
+                    reading = check_residency(data, model.name.split('/', 1)[1], model.num_ctx)
+                except ValueError as exc:
+                    raise ResidencyError('GPU residency failed; measured run invalid') from exc
                 append_json(self.directory / f'gpu-{self.namespace}-{self.phase}.jsonl',
                             dict(session=self.session, call_id=call_id, at=self.clock(), reading=reading),
                             durable=False)
@@ -380,7 +387,8 @@ class Runner:
             if failures:
                 if isinstance(failures[0], EvidenceError):
                     raise failures[0]
-                raise ResidencyError('GPU residency failed before provider call') from failures[0]
+                raise EvidenceError('GPU residency evidence unavailable; operator must check the server '
+                                    'and rerun this phase') from failures[0]
             thread = threading.Thread(target=watch, daemon=True)
             thread.start()
         try:
@@ -393,7 +401,8 @@ class Runner:
                 if failures:
                     if isinstance(failures[0], EvidenceError):
                         raise failures[0]
-                    raise ResidencyError('GPU residency failed; measured run invalid') from failures[0]
+                    raise EvidenceError('GPU residency evidence unavailable; operator must check the server '
+                                        'and rerun this phase') from failures[0]
 
     def start(self, arm):
         # Empty state is established before the timer; the first load is inside it.
@@ -783,7 +792,13 @@ def calibrate(args, tasks, models, raw, digests, code, dataset):
                     passed = False
                     gpu_ceiling = context
                 finally:
-                    unload()
+                    primary_error = sys.exc_info()[1]
+                    try:
+                        unload()
+                    except (Exception, EvidenceError):
+                        # A server outage during cleanup must not hide the watcher failure.
+                        if not isinstance(primary_error, EvidenceError):
+                            raise
                 if raise_output_limit:
                     break  # Recalibrate at 1024 even if thinking consumed every reply.
                 if passed:
@@ -970,7 +985,10 @@ def main(argv=None):
                         fits.append(dict(model=candidate, context=context, calls=str(r.log_path),
                                          role_limits=role_limits(r.attempts), fit=False, failure='ResidencyError'))
                         passed = False
-                        break
+                        gpu_ceiling = context
+                        if context <= original.num_ctx:
+                            break
+                        continue
                     except ValueError:
                         passed = False
                         gpu_ceiling = context

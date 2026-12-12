@@ -1,5 +1,6 @@
 """Offline runner acceptance tests: eight tasks, real presets/executor/voting."""
 import json
+import os
 from dataclasses import replace
 
 import pytest
@@ -1000,3 +1001,153 @@ def test_x11_monitor_polling_and_durability(monkeypatch, tmp_path, roster, tasks
     runner(tmp_path, roster, tasks[:1], raw, monitor=True).graph_arm('A', 0)
     assert intervals == [1.0, 1.0] and timeouts == [5, 5, 5]
     assert len(syncs) == 5  # pending + attempt + terminal record + outcome + session
+
+
+@pytest.mark.parametrize('think', [False, True, None])
+def test_z1_live_stage_chat_load(monkeypatch, roster, think):
+    requests = []
+    monkeypatch.setattr(run, 'unload', lambda: requests.append(('unload', None)))
+    def api(path, payload=None):
+        requests.append((path, payload))
+        return {'models': [dict(name='model0', size=100, size_vram=100, context_length=4096)]}
+    monkeypatch.setattr(run, 'ollama', api)
+    run.live_stage(replace(roster[0], think=think))
+    body = dict(model='model0', messages=[], keep_alive=-1, options={'num_ctx': 4096},
+                truncate=False, shift=False, stream=False)
+    if think is not None:
+        body['think'] = think
+    assert requests == [('unload', None), ('/api/chat', body), ('/api/ps', None)]
+
+
+@pytest.mark.skipif(os.environ.get('EVOHARNESS_OLLAMA') != 'http://localhost:11434',
+                    reason='rig only: set EVOHARNESS_OLLAMA=http://localhost:11434')
+def test_z1_live_first_call_keeps_model_loaded():
+    import threading
+
+    from evoharness.llm import APIBackend
+    model = ModelSpec('ollama_chat/llama3.2:latest', 0, 0, num_ctx=4096, think=False)
+    backend = APIBackend(api_base='http://localhost:11434', max_tokens=64, timeout=30, retries=0)
+    assert backend._api_base(model) == 'http://localhost:11434'
+    stop, ready = threading.Event(), threading.Event()
+    readings, failures = [], []
+    def watch():
+        try:
+            while not stop.is_set():
+                readings.append(run.ollama('/api/ps', timeout=5))
+                ready.set()
+                if stop.wait(0.1):
+                    break
+        except BaseException as exc:
+            failures.append(exc)
+            ready.set()
+    thread = None
+    try:
+        run.live_stage(model)
+        thread = threading.Thread(target=watch, daemon=True)
+        thread.start()
+        assert ready.wait(6), 'loaded-model polling did not start'
+        assert not failures
+        assert backend.complete('Reply with the number 18 only.', model).text.strip()
+    finally:
+        stop.set()
+        if thread is not None:
+            thread.join()
+        run.unload()
+    assert not failures
+    assert readings and all(reading.get('models') for reading in readings)
+
+
+@pytest.mark.parametrize('when', ['before', 'watch', 'after'])
+@pytest.mark.parametrize('failure', ['timeout', 'connection', 'invalid_json', 'residency'])
+def test_z2_monitor_failure_classification(monkeypatch, tmp_path, roster, tasks, when, failure):
+    from urllib.error import URLError
+
+    errors = {'timeout': TimeoutError(), 'connection': URLError('unavailable'),
+              'invalid_json': json.JSONDecodeError('invalid', '', 0)}
+    checks = []
+    class Event:
+        def wait(self, interval):
+            return len(checks) >= 2
+        def set(self):
+            pass
+    class Thread:
+        def __init__(self, target, **kw):
+            self.target = target
+        def start(self):
+            self.target()
+        def join(self):
+            pass
+    def api(path, **kw):
+        checks.append(path)
+        failed = len(checks) == {'before': 1, 'watch': 2, 'after': 3}[when]
+        if failed and failure != 'residency':
+            raise errors[failure]
+        return {'models': [dict(name='model0', context_length=4096, size=100,
+                                size_vram=50 if failed else 100)]}
+    monkeypatch.setattr(run.threading, 'Event', Event)
+    monkeypatch.setattr(run.threading, 'Thread', Thread)
+    monkeypatch.setattr(run, 'ollama', api)
+    r = runner(tmp_path, roster, tasks[:1], monitor=True)
+    with pytest.raises(run.EvidenceError) as caught:
+        r.graph_arm('A', 0)
+    assert type(caught.value) is (run.ResidencyError if failure == 'residency' else run.EvidenceError)
+    if failure != 'residency':
+        assert caught.value.__cause__ is errors[failure]
+    assert len(r.raw.calls) == (0 if when == 'before' else 1)
+    assert not r.records and len(r.backend) == 0
+
+
+@pytest.mark.parametrize('phase', ['calibrate', 'select'])
+def test_z2_monitor_transport_stops_phase(monkeypatch, offline_cli, capsys, phase):
+    s = offline_cli
+    if phase == 'select':
+        assert s.invoke('calibrate') == 0
+    original_api = run.ollama
+    def api(path, *args, **kwargs):
+        if path == '/api/ps' and s.loaded and s.real_prompt:
+            prompt = s.provider.call_args.kwargs['messages'][0]['content']
+            if phase == 'calibrate' or '[input from agent' in prompt:
+                raise TimeoutError()
+        return original_api(path, *args, **kwargs)
+    monkeypatch.setattr(run, 'ollama', api)
+    s.loads.clear()
+    assert s.invoke(phase) == 1
+    assert 'GPU residency evidence unavailable' in capsys.readouterr().err
+    expected = [('model2', 4096)] if phase == 'calibrate' else [
+        *[(f'model{i}', 4096) for i in range(4)], ('model0', 4096)]
+    assert s.loads == expected
+    if phase == 'select':
+        assert 'eligible' not in s.read('dev-decision.json')['selection']
+
+
+@pytest.mark.parametrize('fits_4096', [True, False])
+def test_z3_base_fit_tries_remaining_context(offline_cli, capsys, fits_4096):
+    from test_benchmark_observer import reply
+    s = offline_cli
+    s.offload = lambda: s.loaded[0]['name'] == 'model0' and s.loaded[0]['context_length'] == 4096
+    assert s.invoke('calibrate') == 0
+    assert s.read('calibration.json')['models'][0]['num_ctx'] == 2048
+    def response(**kw):
+        q = int(kw['messages'][0]['content'].split('Task: q')[1].split('\n')[0])
+        base_probe = kw['model'].endswith('model0') and '[input from agent' in kw['messages'][0]['content']
+        return reply('18' if q < 40 else '0', tin=1500 if base_probe else 20)
+    s.response = response
+    s.offload = lambda: (s.real_prompt and s.loaded[0]['name'] == 'model0'
+                         and s.loaded[0]['context_length'] in ((8192,) if fits_4096 else (8192, 4096)))
+    s.loads.clear()
+    result = s.invoke('select')
+    # The first model0 load is solo selection; the remainder are its C/D probes.
+    contexts = [ctx for name, ctx in s.loads if name == 'model0'][1:]
+    assert list(dict.fromkeys(contexts)) == [2048, 8192, 4096]
+    decision = s.read('dev-decision.json')
+    fits = [fit for fit in decision['base_fit'] if fit['model'] == 0]
+    assert [fit['context'] for fit in fits] == [2048, 8192, 4096]
+    assert fits[1]['failure'] == 'ResidencyError'
+    if fits_4096:
+        assert result == 1 and fits[2]['fit']
+        assert s.read('calibration.json')['models'][0]['num_ctx'] == 4096
+        assert 'repeat selection' in capsys.readouterr().err
+        assert 'base context changed' in decision['invalid']
+    else:
+        assert result == 0 and fits[2]['failure'] == 'ResidencyError'
+        assert decision['selection']['base'] == 1 and not decision['selection']['eligible'][0]
