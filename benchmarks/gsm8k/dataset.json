@@ -1,0 +1,20 @@
+{
+  "source": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl",
+  "upstream": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl",
+  "source_sha256": "3730d312f6e3440559ace48831e51066acaca737f6eabec99bccb9e4b3c39d14",
+  "license": "MIT",
+  "license_url": "https://raw.githubusercontent.com/openai/grade-school-math/master/LICENSE",
+  "seed": 0,
+  "sampled": 250,
+  "splits": {
+    "search": 30,
+    "select": 20,
+    "test": 200
+  },
+  "tasks_sha256": "0e6ab2f6f282ab62790fdaed4a52f4800435ec9869b1ba7e707075b3b8fa5d3b",
+  "source_rows": 1319,
+  "reference_summary_split": "dev",
+  "max_reference": 70000,
+  "references_at_least_million": 0,
+  "license_sha256": "86bbb73e855821d7c401912fd4bf82e34313e6e3b6fd6f909f2b6cc9e209a53b"
+}
