@@ -375,4 +375,5 @@ class MixedFields(unittest.TestCase):
         self.assertEqual(len({m["name"] for m in models}), 4)
         for m in models:
             self.assertTrue(m["name"].startswith("ollama_chat/"))
-            self.assertEqual((m["num_ctx"], m["think"]), (4096, False))
+            self.assertIs(m["think"], False)
+            self.assertIn(m["num_ctx"], (2048, 4096, 8192))  # per-model, set by the GPU-fit measurement
