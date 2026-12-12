@@ -11,12 +11,12 @@
       "num_ctx": 4096
     },
     {
-      "name": "ollama_chat/huihui_ai/qwen3.5-abliterated:9b",
+      "name": "ollama_chat/qwen3:8b",
       "think": false,
-      "num_ctx": 4096
+      "num_ctx": 2048
     },
     {
-      "name": "ollama_chat/qwen3:8b",
+      "name": "ollama_chat/gemma3:4b",
       "think": false,
       "num_ctx": 4096
     }

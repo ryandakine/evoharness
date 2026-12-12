@@ -419,6 +419,17 @@ Reviews: `reviews/2026-11-27-six-fixes/r27-neon-wp1-amendment.md` (Gemini Neon, 
 - r28 drift 3 (drop the stop for Ryan before the test run): kept. The test run is long, unattended, and stops his voice typing; he sees the development scores, timings and projection first.
 - r27 "cut the repeated sections": not done; the text above is left as written and this section wins.
 
+## Roster change after the GPU measurement (2026-12-12)
+
+Measured on the rig with voice typing stopped (desktop alone holds 1.3 GB of the 8 GB card), each model loaded alone: `llama3.2` and `qwen3.5-abliterated:4B` sit fully on the card at 4096; `qwen3:8b` only at 2048 (9% on the processor at 4096); `qwen3.5-abliterated:9b` is about a quarter on the processor at 2048, 4096 and 8192.
+
+Owner decisions (Ryan, 2026-12-12), under O3:
+- `qwen3.5-abliterated:9b` is out. `gemma3:4b` (3.9B parameters, 3.3 GB, no thinking mode) is the fourth model; pulled to the rig the same day.
+- `qwen3:8b` stays as a solver at `num_ctx` 2048; it cannot be the judge, whose prompt needs more.
+- The judge is the highest-ranked model on the 50 development questions among those that hold the judge's prompt fully on the card; the other three are the solvers. Until selection has run, `docs/benchmark/models.mixed.json` lists `gemma3:4b` last (the judge position) as a placeholder; the file is reordered once after selection and the change recorded in `dev-decision.json`. If reordering invalidates the selection evidence, selection is rerun.
+
+Section 1's table is superseded by this roster. Not yet verified: `gemma3:4b` fully on the card (with voice typing running it was 19% on the processor; with it stopped there is room, to be confirmed by calibration).
+
 ## Fix note after the first code review (2026-12-12)
 
 Source: Gemini Neon code review of the uncommitted runner, `reviews/2026-11-27-six-fixes/r29-neon-code-wp1-runner.md`, COMMIT AFTER FIXES (4 HIGH, 5 MEDIUM, 7 LOW). Round 1 of 2. Rule for the builder: each item gets a failing test first; an item that cannot be reproduced is dropped and recorded here, not fixed on trust.
