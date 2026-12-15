@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Attended, local GSM8K development benchmark. Test execution is deliberately gated.
+"""Local GSM8K benchmark. Test execution is deliberately gated.
 
 Run from the repository root with the installed evoharness environment. Calibration,
 selection and timing have separate caches; replay/resume never establish fresh cost.
@@ -35,9 +35,14 @@ from evoharness.llm import APIBackend, CachedBackend, ModelSpec, Response
 from evoharness.mixed import resolve_mixed_models
 from evoharness.scoring import bootstrap_ci, paired_bootstrap
 
+if __package__:
+    from . import supervise
+else:
+    import supervise
+
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / 'benchmarks/gsm8k'
 BASES = {'A': 0, 'B3': 100, 'B5': 100, 'C': 200, 'D': 300, 'E': 400, 'A-best': 500}
+DEFAULT_ARMS = 'A,B3,B5,C,D,E'
 POLICY = 'gsm8k-v1'
 RETRY = dict(timeout=120, retries=2, retry_backoff=1.0)
 ERRORS = ('PromptTooLong', 'ThinkingExhausted', 'EmptyResponse', 'Timeout', 'Other')
@@ -180,11 +185,12 @@ def local_only(models, backend, *, env=None, cwd=None, env_file=None):
 def code_identity(root=ROOT):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
-    paths = ['src/evoharness', 'benchmarks/run.py']
+    paths = ['src/evoharness', 'benchmarks/run.py', 'benchmarks/supervise.py']
     if git('status', '--porcelain', '--untracked-files=all', '--', *paths):
-        raise ValueError('official measurements require clean tracked src/evoharness and benchmarks/run.py')
+        raise ValueError('official measurements require clean tracked ' + ', '.join(paths))
     subprocess.run(['git', 'merge-base', '--is-ancestor', '36cf10a', 'HEAD'], cwd=root, check=True)
     return dict(source_tree=git('rev-parse', 'HEAD:src/evoharness'),
+                supervisor_blob=git('rev-parse', 'HEAD:benchmarks/supervise.py'),
                 runner_blob=git('rev-parse', 'HEAD:benchmarks/run.py'), harness_commit=git('rev-parse', 'HEAD'))
 
 
@@ -198,7 +204,10 @@ def namespace(models, digests, backend, code, dataset, split='dev'):
 
 
 def load_tasks(path, limit=None):
-    rows = read_jsonl(path)
+    return development_tasks(read_jsonl(path), limit)
+
+
+def development_tasks(rows, limit):
     if len({x['id'] for x in rows}) != len(rows):
         raise ValueError('duplicate task IDs')
     dev = [x for x in rows if x['split'] in ('search', 'select')]
@@ -648,12 +657,23 @@ def report(directory, rows, summaries, metadata):
                       unavailable_usage=sum(a['input_tokens'] is None or a['output_tokens'] is None
                                             for a in attempts.values()),
                       excludes='calibration, base-fit probes, smoke, and replay; these have separate phase logs')
+    testing = metadata.get('identity', {}).get('split') == 'test'
+    headline = 'Approved test split.' if testing else 'Development evidence only.'
+    if testing:
+        if metadata.get('resumed'):
+            headline += ' This run was resumed. Its wall times are not continuous.'
+        if 'B5' not in rows:
+            headline += ' B5 omitted, using B3 for vote comparisons.'
+        count = len(rows['A'])
+        if count < 200:
+            headline += f' Test count reduced from 200 to {count}.'
     payload = dict(metadata=metadata, scorer='numeric_match', vote_key='numeric_key', rows=rows,
                    summaries=summaries, family=family, exploratory_vs_vote=exploratory,
                    unique_logical_calls=len(ids), experiment_totals=experiment,
-                   headline='Development evidence only; test split is blocked.')
+                   headline=headline)
     save_json(Path(directory) / 'results.json', payload)
-    lines = ['# GSM8K development accuracy–cost table', '', payload['headline'], '',
+    split = 'test' if testing else 'development'
+    lines = [f'# GSM8K {split} accuracy–cost table', '', payload['headline'], '',
              'Scorer: `numeric_match`; vote key: `numeric_key`.', '',
              'GSM8K contamination may inflate absolute scores. At 80% accuracy, 200 questions give about ±5.5 points.',
              'Intervals here use the actual number of tasks. All failures remain in the denominator.',
@@ -814,7 +834,8 @@ def calibrate(args, tasks, models, raw, digests, code, dataset):
         if raise_output_limit:
             continue
         ns, facts = namespace(selected, digests, raw, code, dataset)
-        result = dict(complete=True, models=[asdict(m) for m in selected], source_models=initial,
+        result = dict(complete=True, services=getattr(args, 'services', None),
+                      models=[asdict(m) for m in selected], source_models=initial,
                       max_tokens=output_limit, namespace=ns, identity=facts, harness_commit=code['harness_commit'],
                       probes=probes, role_limits=[role_limits(r.attempts) for r in runners],
                       selected_base_roles_checked=False,
@@ -825,11 +846,15 @@ def calibrate(args, tasks, models, raw, digests, code, dataset):
 
 
 def matching_decision(path, ns, *, complete=False):
-    d = json.loads(Path(path).read_text())
+    return validate_decision(Path(path).read_bytes(), ns, complete=complete)
+
+
+def validate_decision(data, ns, *, complete):
+    d = json.loads(data)
     required = {'identity', 'selection', 'selection_runs', 'development_ids', 'max_tokens', 'namespace'}
     if (d.get('namespace') != ns or not required <= d.keys() or d.get('invalid')
             or d.get('selection', {}).get('base') not in range(4)
-            or len(d.get('selection_runs', [])) != 4 or (complete and not d.get('complete'))):
+            or len(d.get('selection_runs', [])) != 4 or (complete and d.get('complete') is not True)):
         raise ValueError('missing, incomplete, or stale development decision')
     try:
         ids = d['development_ids']
@@ -845,7 +870,8 @@ def matching_decision(path, ns, *, complete=False):
                                and all(Path(candidate[k]).is_file()
                                        for k in ('calls', 'records', 'outcomes', 'sessions')))
         if complete:
-            valid = valid and (d['gpu_passed'] and d['cache_passed'] and d['owner_review_required']
+            valid = valid and (d['gpu_passed'] is True and d['cache_passed'] is True
+                               and d['owner_review_required'] is True
                                and set(('A', 'B3', 'B5', 'C', 'D', 'E')) <= d['timing'].keys()
                                and (not selection.get('a_best') or 'A-best' in d['timing'])
                                and d['projection'] == feasibility({a: s['wall_seconds']
@@ -857,14 +883,69 @@ def matching_decision(path, ns, *, complete=False):
     return d
 
 
-def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--phase', choices=['smoke', 'calibrate', 'select', 'time', 'replay'], default='smoke')
+def approved_decision(path, ns, approval, services):
+    if not approval:
+        raise ValueError('missing --owner-approved-decision')
+    try:
+        data = Path(path).read_bytes()
+    except OSError as exc:
+        raise ValueError('missing or unreadable development decision') from exc
+    decision = validate_decision(data, ns, complete=True)
+    sha = hashlib.sha256(data).hexdigest()
+    if approval != sha:
+        raise ValueError('--owner-approved-decision differs from development decision SHA-256')
+    services['decision_sha256'] = sha
+    return decision
+
+
+def admission(split, attended, system):
+    invocation = system.env.get('INVOCATION_ID')
+    unit = supervise.UNIT
+    inside = invocation and system.cgroup('self').strip().endswith('/' + unit)
+    if split == 'dev' and not inside:
+        if not attended:
+            raise ValueError('attended development requires --attended-services-stopped')
+        return dict(mechanism='operator_attestation', attended=True,
+                    operator_attestation='Colibri and voice typing stopped; Ryan not dictating',
+                    restoration='operator must restore and verify after this command, including errors')
+    if not invocation:
+        raise ValueError('missing INVOCATION_ID')
+    if not inside:
+        raise ValueError('wrong benchmark cgroup')
+    props = supervise.properties(system, unit, 'ActiveState', 'InvocationID', 'ExecStopPost', 'RuntimeMaxUSec')
+    if props.get('ActiveState') != 'active':
+        raise ValueError('supervisor ActiveState is not active')
+    if props.get('InvocationID') != invocation:
+        raise ValueError('supervisor InvocationID mismatch')
+    if not props.get('ExecStopPost', '').strip():
+        raise ValueError('supervisor missing ExecStopPost')
+    limit = props.get('RuntimeMaxUSec', '').strip()
+    if split == 'test' and (not re.fullmatch(r'(?:[0-9.]+(?:y|month|w|d|h|min|m?s|us|µs)? *)+', limit)
+                            or not re.search('[1-9]', limit) or limit == '18446744073709551615'):
+        raise ValueError('test requires finite RuntimeMaxUSec')
+    try:
+        state = json.loads(supervise.state_path(system).read_bytes())
+    except (OSError, KeyError, ValueError) as exc:
+        raise ValueError('missing or unreadable supervisor state') from exc
+    if not isinstance(state, dict) or state.get('INVOCATION_ID') != invocation:
+        raise ValueError('state INVOCATION_ID mismatch')
+    if state.get('status') != 'stopped-verified':
+        raise ValueError('state status is not stopped-verified')
+    if any(supervise.voice(system)):
+        raise ValueError('voice typing still running')
+    if supervise.colibri(system) not in supervise.OFF:
+        raise ValueError('Colibri still running')
+    return dict(mechanism='supervisor', unit=unit, invocation_id=invocation, decision_sha256=None)
+
+
+def runner_args(argv, description=None):
+    p = argparse.ArgumentParser(description=description, allow_abbrev=False)
+    p.add_argument('--phase', choices=['smoke', 'calibrate', 'select', 'time', 'replay'])
     p.add_argument('--split', choices=['dev', 'test'], default='dev')
-    p.add_argument('--tasks', type=Path, default=DATA / 'tasks.jsonl')
+    p.add_argument('--tasks', type=Path, default=ROOT / 'benchmarks/gsm8k' / 'tasks.jsonl')
     p.add_argument('--models-file', default=str(ROOT / 'docs/benchmark/models.mixed.json'))
-    p.add_argument('--output', type=Path, default=DATA)
-    p.add_argument('--arms', default='A,B3,B5,C,D,E')
+    p.add_argument('--output', type=Path, default=ROOT / 'benchmarks/gsm8k')
+    p.add_argument('--arms')
     p.add_argument('--limit', type=int)
     p.add_argument('--parallel', type=int, default=1)
     p.add_argument('--max-tokens', type=int, choices=[512, 1024], default=512)
@@ -872,18 +953,36 @@ def main(argv=None):
     p.add_argument('--env-file', help=argparse.SUPPRESS)
     p.add_argument('--attended-services-stopped', action='store_true',
                    help='operator attests Ryan is not dictating and Colibri/voice typing are stopped')
+    p.add_argument('--owner-approved-decision', metavar='SHA256')
     args = p.parse_args(argv)
-    if args.split == 'test':
-        p.error('test split refused outright until task 23 implements supervisor checks and owner authorization')
     if args.parallel != 1:
         p.error('measured benchmark requires --parallel 1')
+    if args.split == 'test':
+        if any(value is not None for value in (args.phase, args.arms, args.limit)):
+            p.error('test uses the frozen arms and count; no development phases or overrides')
+        return args
+    if args.phase is None:
+        args.phase = 'smoke'
+    if args.arms is None:
+        args.arms = DEFAULT_ARMS
     if args.limit is not None and args.limit < 1:
         p.error('--limit must be positive')
     arms = args.arms.split(',')
-    if not arms or any(a not in BASES or a == 'A-best' for a in arms) or len(set(arms)) != len(arms):
+    if not arms or any(a not in ('A', 'B3', 'B5', 'C', 'D', 'E') for a in arms) or len(set(arms)) != len(arms):
         p.error('arms must be a unique subset of A,B3,B5,C,D,E')
-    if not args.attended_services_stopped:
-        p.error('attended development requires --attended-services-stopped; restore and verify services afterward')
+    return args
+
+
+def main(argv=None, *, system=None):
+    args = runner_args(argv, __doc__)
+    try:
+        services = admission(args.split, args.attended_services_stopped, system or supervise.System())
+    except (ValueError, OSError, KeyError) as exc:
+        print(f'Benchmark admission refused: {exc}', file=sys.stderr)
+        return 2
+    testing = args.split == 'test'
+    arms = (DEFAULT_ARMS if testing else args.arms).split(',')
+    official = testing or args.phase != 'smoke'
     args.output.mkdir(parents=True, exist_ok=True)
     try:
         # Gate before constructing LiteLLM as well as after its routing globals are frozen.
@@ -897,11 +996,13 @@ def main(argv=None):
         raw = APIBackend(api_base='http://localhost:11434', max_tokens=args.max_tokens, temperature=0.7, **RETRY)
         local_only(models, raw)
         code = code_identity()
-        tasks = load_tasks(args.tasks, args.limit)
-        if args.phase != 'smoke' and (len(tasks) != 50 or
-                                     Counter(t['split'] for t in tasks) != {'search': 30, 'select': 20}):
+        services['supervisor_blob'] = code['supervisor_blob']
+        task_bytes = args.tasks.read_bytes()
+        frozen = [json.loads(line) for line in task_bytes.splitlines() if line.strip()]
+        tasks = development_tasks(frozen, args.limit)
+        if official and (len(tasks) != 50 or Counter(t['split'] for t in tasks) != {'search': 30, 'select': 20}):
             raise ValueError('official development phases require exactly 30 search + 20 select tasks')
-        dataset = dict(sha256=hashlib.sha256(args.tasks.read_bytes()).hexdigest(),
+        dataset = dict(sha256=hashlib.sha256(task_bytes).hexdigest(),
                        metadata=json.loads(args.tasks.with_name('dataset.json').read_text()),
                        development_ids=[t['id'] for t in tasks])
         if dataset['metadata'].get('tasks_sha256') != dataset['sha256']:
@@ -913,26 +1014,59 @@ def main(argv=None):
             if len(matches) != 1 or not re.fullmatch(r'(sha256:)?[0-9a-f]{64}', matches[0]):
                 raise ValueError('missing full model digest')
             digests.append(matches[0])
-        services = dict(attended=True, operator_attestation='Colibri and voice typing stopped; Ryan not dictating',
-                        restoration='operator must restore and verify after this command, including errors')
         if args.phase == 'calibrate':
+            args.services = services
             calibrate(args, tasks, models, raw, digests, code, dataset)
             print('Calibration saved. Run selection; selected-base C/D fit is checked there.')
             return 0
-        if args.phase != 'smoke':
+        if official:
             calibration = json.loads((args.output / 'calibration.json').read_text())
             if not calibration.get('complete') or calibration['source_models'] != [asdict(m) for m in models]:
                 raise ValueError('missing or stale calibration; recalibrate')
             models = [ModelSpec(**m) for m in calibration['models']]
             raw.max_tokens = calibration['max_tokens']
         ns, facts = namespace(models, digests, raw, code, dataset)
-        if args.phase != 'smoke' and calibration['namespace'] != ns:
+        if official and calibration['namespace'] != ns:
             raise ValueError('calibration identity changed; recalibrate')
         metadata = dict(identity=facts, command=[sys.executable, *sys.argv] if argv is None else argv,
                         date=datetime.now(timezone.utc).isoformat(), harness_commit=code['harness_commit'],
                         models=[asdict(m) for m in models], effective_endpoints=[raw._api_base(m) for m in models],
                         services=services, max_tokens=raw.max_tokens, temperature=0.7, **RETRY)
         decision_path = args.output / 'dev-decision.json'
+
+        if testing:
+            decision = approved_decision(decision_path, ns, args.owner_approved_decision, services)
+            selection, projection = decision['selection'], decision['projection']
+            if projection['stop_for_owner']:
+                raise ValueError('projected test exceeds 12 hours; stop for Ryan')
+            count = projection['test_count']
+            tasks = [t for t in frozen if t['split'] == 'test'][:count]
+            if len(tasks) != count or any(not t.get('prompt') or not t.get('reference') for t in tasks):
+                raise ValueError('incomplete frozen test set')
+            if projection['vote_arm'] == 'B3':
+                arms.remove('B5')
+            ns, facts = namespace(models, digests, raw, code, dataset, split='test')
+            directory = args.output / 'test'
+            directory.mkdir(parents=True, exist_ok=True)
+            r = Runner(directory, tasks, models, raw, namespace=ns, phase='test',
+                       digests=digests, stage=live_stage, monitor=True)
+            rows = r.execute(arms, selection['base'])
+            if selection['a_best']:
+                rows['A-best'] = r.graph_arm('A-best', selection['best'])
+            fits = validate_fit(r, raw.max_tokens)
+            exceeded = limit_exceeded([r])
+            if not fits:
+                print('Warning: test prompts failed the context fit check.', file=sys.stderr)
+            if exceeded:
+                print('Warning: test output-limit finishes exceeded 5%.', file=sys.stderr)
+            metadata.update(identity=facts, selection=selection, projection=projection,
+                            resumed=any(not s['fresh'] for s in r.summaries.values()),
+                            fit_passed=fits, limit_exceeded=exceeded, calls=str(r.log_path),
+                            records=str(r.record_path), outcomes=str(r.outcomes_path), sessions=str(r.sessions_path),
+                            gpu=str(directory / f'gpu-{ns}-test.jsonl'))
+            metadata['node-hits'] = str(directory / f'node-hits-{ns}-test.jsonl')
+            report(directory, rows, r.summaries, metadata)
+            return 0
 
         def make(phase):
             return Runner(args.output, tasks, models, raw, namespace=ns, phase=phase,
@@ -1063,12 +1197,13 @@ def main(argv=None):
                                    outcomes=str(r.outcomes_path), sessions=str(r.sessions_path),
                                    gpu=str(r.directory / f'gpu-{ns}-time.jsonl'))
             timing_evidence['node-hits'] = str(r.directory / f'node-hits-{ns}-time.jsonl')
-            decision.update(timing=r.summaries, timing_evidence=timing_evidence,
+            decision.update(services=services, timing=r.summaries, timing_evidence=timing_evidence,
                             projection=projection, complete=True, gpu_passed=True,
                             cache_passed=True,  # mixed() asserts all three original identities before every judge.
-                            owner_review_required=True, test_execution='blocked until task 23')
+                            owner_review_required=True,
+                            test_execution='requires supervisor and owner-approved decision')
             save_json(decision_path, decision)
-            print('Development decision saved. Stop for Ryan; test execution remains blocked.')
+            print('Development decision saved. Stop for Ryan to review and approve its SHA-256.')
             return 0
         r = make('smoke')
         rows = r.execute(arms, 0)
@@ -1085,9 +1220,9 @@ def main(argv=None):
         print(f'Benchmark stopped: {message}', file=sys.stderr)
         return 1
     finally:
-        # No service control: the attending operator owns restoration even after an error.
-        print('Attended session ended: restore and verify Colibri/voice typing; report restoration to Ryan.',
-              file=sys.stderr)
+        if services['mechanism'] == 'operator_attestation':
+            print('Attended session ended: restore and verify Colibri/voice typing; report restoration to Ryan.',
+                  file=sys.stderr)
 
 
 if __name__ == '__main__':

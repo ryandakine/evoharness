@@ -271,10 +271,11 @@
         "description": "Run wrapper that pauses Colibri (all modes) and dictation (overnight mode only) during benchmark runs and guarantees restore. Split out of task 20 by Ryan 2026-11-29.",
         "details": "Codex r11 findings #1-#4. (#1) Guaranteed restore via an independent mechanism: state recorded before anything is stopped; recovery that works even if the wrapper is SIGKILLed (transient systemd-run --user timer/unit or watchdog, not a marker checked on next invocation); restore result verified; benchmark exit 0 must not hide a restore failure. (#2) Idempotent signal handling: defined exit codes for INT/TERM/HUP, wait for and terminate the benchmark child, cleanup runs once (no double restore on TERM then EXIT), tests that fail on continuing benchmarks and duplicate launches. (#3) Restore through the original owner (systemd unit via systemctl, Cinnamon autostart via its launcher), stop supervisors before children so nothing respawns, verify termination, verify readiness (Whisper loaded, dictation working, not just pgrep), account for Ollama holding GPU memory when Whisper restarts. (#4) Colibri stopped in ALL benchmark modes (day and overnight), restored afterwards; dictation stopped only in overnight mode. Also: mode/arg design, dry-run stubs, live check with Ryan present. Known facts: colibri-server is a systemd user unit; dictation is a Cinnamon autostart (voice_typer_tray.py -> voice_typer_whisper.py, plus scripts/stuck_key_watch.py), inactive voice-typer.service / voice-to-text.service units.",
         "testStrategy": "",
-        "status": "pending",
+        "status": "in-progress",
         "dependencies": [],
         "priority": "medium",
-        "subtasks": []
+        "subtasks": [],
+        "updatedAt": "2026-12-15T18:25:58.711Z"
       },
       {
         "id": "24",
@@ -291,7 +292,7 @@
     ],
     "metadata": {
       "version": "1.0.0",
-      "lastModified": "2026-12-12T11:46:55.744Z",
+      "lastModified": "2026-12-15T18:25:58.711Z",
       "taskCount": 24,
       "completedCount": 17,
       "tags": [

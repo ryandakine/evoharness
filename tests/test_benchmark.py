@@ -191,8 +191,8 @@ def test_local_gate_and_test_refusal(tmp_path, roster):
                 replace(roster[0], api_base='http://user:pass@localhost:11434')):
         with pytest.raises(ValueError):
             run.local_only([bad], Recording(), env={}, cwd=tmp_path)
-    with pytest.raises(SystemExit):
-        run.main(['--split', 'test'])
+    with pytest.raises(ValueError, match='INVOCATION_ID'):
+        run.admission('test', False, run.SimpleNamespace(env={}))
 
 
 @pytest.mark.parametrize('models', [[], [{'name': 'fake', 'size': 100, 'size_vram': 99, 'context_length': 4096}],
@@ -215,6 +215,7 @@ def test_namespace_uses_existing_fingerprint(monkeypatch, roster):
         return run.namespace(ms, ds, b, cd, {'source': 'fake'})[0]
     first = ns()
     assert ns(cd={**code, 'harness_commit': 'docs-only-commit'}) == first
+    assert ns(cd={**code, 'supervisor_blob': 'new'}) == first
     assert ns(cd={**code, 'source_tree': 'new'}) != first
     assert ns(cd={**code, 'runner_blob': 'new'}) != first
     assert ns(ds=['b'*64, *digests[1:]]) != first
@@ -424,7 +425,7 @@ def test_offline_cli_calibration_selection_timing(monkeypatch, tmp_path, roster,
         return reply(text,
                      finish='length' if limit else 'stop', tin=tin, tout=512 if limit else 5)
     monkeypatch.setitem(sys.modules, 'litellm', SimpleNamespace(completion=completion, api_base=None))
-    code = dict(source_tree='tree', runner_blob='blob', harness_commit='commit')
+    code = dict(source_tree='tree', runner_blob='blob', supervisor_blob='gate', harness_commit='commit')
     monkeypatch.setattr(run, 'code_identity', lambda: code)
     gate = run.local_only
     monkeypatch.setattr(run, 'local_only', lambda models, backend, **kw:
@@ -658,8 +659,10 @@ def test_code_identity_checks_only_executing_code(monkeypatch):
         assert kwargs['check']
     monkeypatch.setattr(run.subprocess, 'check_output', output)
     monkeypatch.setattr(run.subprocess, 'run', check)
-    assert run.code_identity() == dict(source_tree='identity', runner_blob='identity', harness_commit='identity')
-    assert calls[0][-2:] == ['src/evoharness', 'benchmarks/run.py']
+    assert run.code_identity() == dict(source_tree='identity', runner_blob='identity', supervisor_blob='identity',
+                                       harness_commit='identity')
+    assert calls[0][-3:] == ['src/evoharness', 'benchmarks/run.py', 'benchmarks/supervise.py']
+    assert ['git', 'rev-parse', 'HEAD:benchmarks/supervise.py'] in calls
     assert ['git', 'merge-base', '--is-ancestor', '36cf10a', 'HEAD'] in calls
     monkeypatch.setattr(run.subprocess, 'check_output', lambda *a, **kw: ' M benchmarks/run.py')
     with pytest.raises(ValueError, match='clean tracked'):
@@ -694,7 +697,7 @@ def offline_cli(monkeypatch, tmp_path, roster):
     provider.side_effect = completion
     monkeypatch.setattr(run, 'APIBackend', lambda **kw: raw)
     monkeypatch.setattr(run, 'code_identity', lambda: dict(source_tree='tree', runner_blob='blob',
-                                                         harness_commit='commit'))
+                                                         supervisor_blob='gate', harness_commit='commit'))
     monkeypatch.setattr(run, 'local_only', lambda *a, **kw: None)
 
     def api(path, payload=None, **kw):
@@ -1151,3 +1154,250 @@ def test_z3_base_fit_tries_remaining_context(offline_cli, capsys, fits_4096):
     else:
         assert result == 0 and fits[2]['failure'] == 'ResidencyError'
         assert decision['selection']['base'] == 1 and not decision['selection']['eligible'][0]
+
+
+@pytest.fixture
+def supervisor(tmp_path):
+    from types import SimpleNamespace
+
+    unit = dict(InvocationID='inv', ActiveState='active', ExecStopPost='/restore', RuntimeMaxUSec='2h')
+    state = tmp_path / 'evoharness-bench/state.json'
+    state.parent.mkdir()
+    state.write_text(json.dumps(dict(INVOCATION_ID='inv', status='stopped-verified')))
+    system = SimpleNamespace(env=dict(XDG_RUNTIME_DIR=str(tmp_path), INVOCATION_ID='inv'),
+                             cgroup=lambda pid: '0::/user.slice/evoharness-bench.service\n',
+                             processes=lambda: [], pid=10, unit=unit, state=state, colibri='inactive')
+
+    def command(*cmd, **kw):
+        assert cmd[:3] == ('systemctl', '--user', 'show')
+        if cmd[3] == 'colibri-server.service':
+            return 'ActiveState=' + system.colibri
+        assert cmd[3] == 'evoharness-bench.service'
+        return '\n'.join(f'{k}={v}' for k, v in unit.items())
+
+    system.command = command
+    return system
+
+
+def test_t23_invocation_and_cgroup(supervisor):
+    supervisor.env.pop('INVOCATION_ID')
+    with pytest.raises(ValueError, match='INVOCATION_ID'):
+        run.admission('test', False, supervisor)
+    supervisor.env['INVOCATION_ID'] = 'inv'
+    supervisor.cgroup = lambda pid: '0::/other-evoharness-bench.service'
+    with pytest.raises(ValueError, match='cgroup'):
+        run.admission('test', False, supervisor)
+
+
+@pytest.mark.parametrize('key,value', [('ActiveState', 'inactive'), ('InvocationID', 'old'),
+                                       ('ExecStopPost', ''), ('RuntimeMaxUSec', 'infinity'),
+                                       ('RuntimeMaxUSec', '')])
+def test_t24_live_unit(supervisor, key, value):
+    supervisor.unit[key] = value
+    with pytest.raises(ValueError, match=key):
+        run.admission('test', False, supervisor)
+
+
+@pytest.mark.parametrize('key,value', [('INVOCATION_ID', 'old'), ('status', 'recorded')])
+def test_t25_stale_state(supervisor, key, value):
+    d = json.loads(supervisor.state.read_bytes())
+    d[key] = value
+    supervisor.state.write_text(json.dumps(d))
+    with pytest.raises(ValueError, match=key):
+        run.admission('test', False, supervisor)
+
+
+@pytest.mark.parametrize('service', ['voice', 'active', 'deactivating'])
+def test_t26_live_services(supervisor, service):
+    if service == 'voice':
+        supervisor.processes = lambda: [(11, ['python', '/app/voice_typer_whisper.py'])]
+    else:
+        supervisor.colibri = service
+    with pytest.raises(ValueError, match='voice' if service == 'voice' else 'Colibri'):
+        run.admission('test', False, supervisor)
+
+
+def test_t27_no_attested_test(supervisor):
+    supervisor.env.clear()
+    with pytest.raises(ValueError, match='INVOCATION_ID'):
+        run.admission('test', True, supervisor)
+
+
+def test_t28_approval_bytes(tmp_path, monkeypatch, supervisor):
+    import hashlib
+
+    ns = run.digest({})
+    path = tmp_path / 'dev-decision.json'
+    ids = list(range(50))
+    rows = [dict(question=i, score=0, errors=[]) for i in ids]
+    runs = [dict(model=i, rows=rows, summary=dict(fresh=True, questions=50),
+                 **dict.fromkeys(('calls', 'records', 'outcomes', 'sessions'), str(path))) for i in range(4)]
+    walls = dict.fromkeys(('A', 'B3', 'B5', 'C', 'D', 'E'), 1)
+    d = dict(identity={}, namespace=ns, complete=True, gpu_passed=True, cache_passed=True,
+             selection=run.rank_models([0]*4, [0]*4), selection_runs=runs, development_ids=ids,
+             max_tokens=512, owner_review_required=True, projection=run.feasibility(walls),
+             timing={a: dict(wall_seconds=t) for a, t in walls.items()})
+    data = json.dumps(d, indent=2).encode() + b'\r\n'
+    sha = hashlib.sha256(data).hexdigest()
+    services = run.admission('test', False, supervisor)
+    for flag, value in [('gpu_passed', False), ('cache_passed', False), ('complete', False), ('gpu_passed', 'no')]:
+        path.write_text(json.dumps({**d, flag: value}))
+        with pytest.raises(ValueError, match='incomplete'):
+            run.approved_decision(path, ns, hashlib.sha256(path.read_bytes()).hexdigest(), services)
+    path.write_bytes(data)
+    for value in (None, '0'*64):
+        with pytest.raises(ValueError, match='owner-approved-decision'):
+            run.approved_decision(path, ns, value, services)
+    loads = json.loads
+
+    def swap(raw):
+        path.write_text('{}')
+        return loads(raw)
+
+    monkeypatch.setattr(run.json, 'loads', swap)
+    assert run.approved_decision(path, ns, sha, services) == d
+    assert services['decision_sha256'] == sha and services['mechanism'] == 'supervisor'
+
+
+def test_t29_admission_records(supervisor, offline_cli, tmp_path):
+    for split in ('dev', 'test'):
+        services = run.admission(split, False, supervisor)
+        assert services['mechanism'] == 'supervisor' and services['invocation_id'] == 'inv'
+        assert services['unit'] == 'evoharness-bench.service'
+    supervisor.unit['RuntimeMaxUSec'] = 'infinity'
+    args = ['--tasks', str(tmp_path / 'tasks.jsonl'), '--models-file', str(tmp_path / 'models.json'),
+            '--output', str(tmp_path), '--limit', '5']
+    assert run.main(args, system=supervisor) == 0
+    assert offline_cli.read('smoke/results.json')['metadata']['services'] == {**services, 'supervisor_blob': 'gate'}
+    supervisor.env.clear()
+    with pytest.raises(ValueError, match='attended-services-stopped'):
+        run.admission('dev', False, supervisor)
+    assert offline_cli.invoke('smoke') == 0
+    meta = json.loads((tmp_path / 'smoke/results.json').read_bytes())['metadata']
+    assert meta['services']['mechanism'] == 'operator_attestation'
+
+
+def test_test_cli_outside_supervisor(monkeypatch, capsys):
+    monkeypatch.delenv('INVOCATION_ID', raising=False)
+    monkeypatch.setattr(run, 'APIBackend', lambda **kw: pytest.fail('constructed backend'))
+    assert run.main(['--split', 'test']) == 2
+    assert 'INVOCATION_ID' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('option', [['--phase', 'smoke'], ['--phase', 'time'],
+                                    ['--arms', 'A,B3,B5,C,D,E'], ['--limit', '1']])
+def test_test_cli_no_overrides(option, supervisor, offline_cli):
+    with pytest.raises(SystemExit) as exc:
+        run.main(['--split', 'test', *option], system=supervisor)
+    assert exc.value.code == 2
+
+
+def test_runner_defaults():
+    dev = run.runner_args([])
+    assert (dev.phase, dev.arms) == ('smoke', 'A,B3,B5,C,D,E')
+    test = run.runner_args(['--split', 'test'])
+    assert test.phase is test.arms is test.limit is None
+
+
+@pytest.fixture
+def approved_test(offline_cli, supervisor, tmp_path):
+    import hashlib
+
+    from test_benchmark_observer import reply
+    s = offline_cli
+    questions = [dict(id=f'q{i}', prompt=f'q{i}', reference='18', split='test') for i in range(250, 49, -1)]
+    tasks = tmp_path / 'tasks.jsonl'
+    tasks.write_text(''.join(json.dumps(t) + '\n' for t in [*s.tasks, *questions]))
+    run.save_json(tmp_path / 'dataset.json', {'tasks_sha256': hashlib.sha256(tasks.read_bytes()).hexdigest()})
+
+    def response(**kw):
+        q = int(kw['messages'][0]['content'].split('Task: q')[1].split('\n')[0])
+        return reply('18' if q < (48 if kw['model'].endswith('model0') else 40) else '0')
+
+    s.response = response
+    for phase in ('calibrate', 'select', 'time'):
+        assert s.invoke(phase) == 0
+    s.decision = s.read('dev-decision.json')
+    assert s.decision['selection']['a_best']
+    s.ids = [t['id'] for t in questions]
+    s.provider.reset_mock()
+    path = tmp_path / 'dev-decision.json'
+
+    def invoke(seconds=1, approval='correct'):
+        for summary in s.decision['timing'].values():
+            summary['wall_seconds'] = seconds
+        s.decision['projection'] = run.feasibility(dict.fromkeys(s.decision['timing'], seconds))
+        run.save_json(path, s.decision)
+        s.sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        args = ['--split', 'test', '--tasks', str(tasks), '--models-file', str(tmp_path / 'models.json'),
+                '--output', str(tmp_path)]
+        if approval:
+            args += ['--owner-approved-decision', s.sha if approval == 'correct' else approval]
+        return run.main(args, system=supervisor)
+
+    s.test = invoke
+    return s
+
+
+def test_approved_test_directory(approved_test, tmp_path, monkeypatch):
+    def check(directory, *args, **kwargs):
+        assert directory == tmp_path / 'test' and directory.is_dir()
+        raise run.EvidenceError('stop before execution')
+
+    monkeypatch.setattr(run, 'Runner', check)
+    assert approved_test.test() == 1
+
+
+def test_approved_test_full_and_resume(approved_test, tmp_path):
+    from pathlib import Path
+    s = approved_test
+    assert s.test() == 0
+    first = s.read('test/results.json')
+    assert set(first['rows']) == {'A', 'B3', 'B5', 'C', 'D', 'E', 'A-best'}
+    for rows in first['rows'].values():
+        assert [r['question'] for r in rows] == s.ids[:200]
+    assert s.test() == 0
+    again = s.read('test/results.json')
+    assert again['metadata']['resumed']
+    assert 'resumed' in again['headline'] and 'wall times are not continuous' in again['headline']
+    assert again['headline'] in (tmp_path / 'test/RESULTS.md').read_text()
+    meta = first['metadata']
+    assert not meta['resumed'] and meta['fit_passed'] and not meta['limit_exceeded']
+    assert meta['identity']['split'] == 'test'
+    assert meta['services'] == dict(mechanism='supervisor', unit='evoharness-bench.service',
+                                    invocation_id='inv', decision_sha256=s.sha, supervisor_blob='gate')
+    for key in ('calls', 'records', 'outcomes', 'sessions', 'gpu', 'node-hits'):
+        path = Path(meta[key])
+        assert path.is_file() and path.parent == tmp_path / 'test' and path.name.startswith(key + '-')
+
+
+def test_approved_test_reduced(approved_test, tmp_path, capsys):
+    from test_benchmark_observer import reply
+    s = approved_test
+    calibration = (tmp_path / 'calibration.json').read_bytes()
+    s.response = lambda **kw: reply(finish='length', tin=3400)
+    capsys.readouterr()
+    assert s.test(seconds=2000) == 0
+    data = s.read('test/results.json')
+    assert set(data['rows']) == {'A', 'B3', 'C', 'D', 'E', 'A-best'}
+    for rows in data['rows'].values():
+        assert [r['question'] for r in rows] == s.ids[:150]
+    assert {c['comparator'] for c in data['exploratory_vs_vote']} == {'B3'}
+    report = (tmp_path / 'test/RESULTS.md').read_text()
+    assert 'B5 omitted' in report and 'using B3' in report and 'reduced from 200 to 150' in report
+    assert not data['metadata']['fit_passed'] and data['metadata']['limit_exceeded']
+    assert 'warning' in capsys.readouterr().err.lower()
+    assert s.read('dev-decision.json') == s.decision
+    assert (tmp_path / 'calibration.json').read_bytes() == calibration
+
+
+@pytest.mark.parametrize('case,message', [('stop', 'stop for Ryan'), ('namespace', 'stale'),
+                                          ('wrong', 'owner-approved-decision'), ('missing', 'owner-approved-decision')])
+def test_approved_test_refusals(approved_test, tmp_path, capsys, case, message):
+    s = approved_test
+    if case == 'namespace':
+        s.decision['namespace'] = 'stale'
+    assert s.test(seconds=3000 if case == 'stop' else 1,
+                  approval={'wrong': '0'*64, 'missing': None}.get(case, 'correct')) == 1
+    assert message in capsys.readouterr().err
+    assert not s.provider.called and not (tmp_path / 'test').exists()
