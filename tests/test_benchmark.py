@@ -27,6 +27,12 @@ class Recording:
                         else 'Answer: 18', 20, 5, 0)
 
 
+@pytest.fixture(autouse=True)
+def no_disk_sync(monkeypatch):
+    # Durability is pinned by the one test that counts fsync calls; everywhere else it only costs time.
+    monkeypatch.setattr(run.os, 'fsync', lambda fd: None)
+
+
 @pytest.fixture
 def roster():
     return [ModelSpec(f'ollama_chat/model{i}', 0, 0, num_ctx=4096, think=False) for i in range(4)]
