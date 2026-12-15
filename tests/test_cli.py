@@ -24,6 +24,15 @@ def reply(text):
 class SpecLoading(unittest.TestCase):
     default = ModelSpec("provider/default", 1, 2)
 
+    def test_committee_judges_must_answer_the_task_not_name_an_agent(self):
+        # 2026-12-12 trial run: told only to "decide", judges ended with "Answer: Agent 1" on 18 of
+        # 100 committee questions, and that reads as the number 1.
+        judge = PRESETS["committee"]["roles"][3]
+        self.assertEqual(PRESETS["mixed"]["roles"][3], judge)
+        self.assertIn("work out the answer to the task", judge)
+        self.assertIn("never the name or number of an agent or solution", judge)
+        self.assertIn("Finish with 'Answer: <final answer>'", judge)
+
     def test_presets_are_valid_specs(self):
         self.assertIn("needs_models", PRESETS["mixed"])
         for name, preset in PRESETS.items():

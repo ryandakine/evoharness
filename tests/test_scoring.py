@@ -144,6 +144,42 @@ class NumericMatch(unittest.TestCase):
         self.assertEqual(numeric_match("-2 1/2", "-2.5"), 1.0)
         self.assertEqual(numeric_match("-2 1/2", "2.5"), 0.0)
 
+    def test_thin_space_thousands_groups_are_one_number(self):
+        # Real answers from the 2026-12-12 trial run wrote 14000 as '14\u202f000' (narrow no-break
+        # space); the old code read only the last group, 0, and scored a right answer wrong.
+        for text, expected in [
+            ("14\u202f000 bars of chocolate in the fourth week", 14000),
+            ("1\u202f200 gallons", 1200),
+            ("1\u2009234\u2009567", 1234567),
+            ("12\u00a0345.5", Fraction(24691, 2)),
+            ("-3\u202f000", -3000),
+            ("$2\u202f960", 2960),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(canonical_number(text), expected)
+        self.assertEqual(numeric_match("**14\u202f000 bars**", "14000"), 1.0)
+        self.assertEqual(numeric_key("14\u202f000"), numeric_key("14,000"))
+
+    def test_spaces_that_are_not_thousands_groups_stay_separate_numbers(self):
+        for text, expected in [
+            ("14 000", 0),                        # plain space could be two numbers: not joined
+            ("Agent\u00a01", 1),
+            ("12\u202f34", 34),                   # a group must be exactly three digits
+            ("14\u202f0000", 0),
+            ("1234\u202f567", 567),               # the first group is at most three digits
+            ("2\u00a01/2", Fraction(5, 2)),       # mixed fraction, as before
+            ("2\u202f100/200", Fraction(5, 2)),   # mixed fraction wins over grouping
+            # Review r32 D.3 and D.4: joining may not start or stop inside a longer run.
+            ("1234\u202f567\u202f890", 890),
+            ("1.234\u202f567\u202f890", 890),
+            ("14\u202f000\u202f0000", 0),
+            ("14\u202f000\u202f0000/2", 0),
+            ("1\u202f000\u202f1/2", Fraction(1, 2)),
+            ("5 + x1\u202f000", 0),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(canonical_number(text), expected)
+
 
 class TokenAccounting(unittest.TestCase):
     """The benchmark reports tokens per arm, so a run must add up every agent's tokens."""

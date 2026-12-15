@@ -20,6 +20,7 @@ from evoharness import (
     Task,
     evolve,
     extract_answer,
+    numeric_match,
     run_genome,
 )
 from evoharness.genome import crossover
@@ -41,6 +42,56 @@ class AnswerParsing(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(extract_answer(text), expected)
+
+    def test_answer_label_alone_on_its_line_reads_the_next_line(self):
+        # Real replies from the 2026-12-12 trial run on the rig. The label is closed with '**',
+        # the answer is on the next line with text; the old code returned "" and scored them wrong.
+        for reply, reference in [
+            ("= 50 + 70 = 120\n   \\]\n\n---\n\n**Answer:**  \nLily and Amy together have **120 friends**.", "120"),
+            ("= 45 + 60 = 105\\ \\text{lb}\n   \\]\n\n---\n\n**Answer:**  \n"
+             ">Elijah\u2019s two dogs and Kory\u2019s dog weigh **105 pounds** altogether.", "105"),
+            # The next line is only a math fence: it is skipped and the boxed line is read.
+            ("**Answer:**\n$$\n\\boxed{623} \\text{ pounds}\n$$\n\n---\n\n**Double-check:**\n\n- Grace: 125", "623"),
+            ("**Answer:**\n\\[\n\\boxed{18}\n\\]", "18"),
+        ]:
+            with self.subTest(reply=reply):
+                self.assertEqual(numeric_match(extract_answer(reply), reference), 1.0)
+        cases = {
+            "**Answer:**\n\n**42**": "42",
+            "Answer: `  `\n\nParis": "Paris",
+            "Answer: 7\n\n**Final Answer:**\n": "",   # nothing after the last label: blank, no fallback
+            "**Answer:**\n\n---\n$$": "",             # only markup after the label
+            "**Answer:**": "",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(extract_answer(text), expected)
+
+    def test_bare_label_in_every_spelling_and_the_answer_paragraph(self):
+        # Review r32. A plain 'Answer:' before a math fence or a rule is a bare label too (D.2).
+        for reply, reference in [
+            ("Answer:\n$$\n\\boxed{623} \\text{ pounds}\n$$", "623"),
+            ("**Answer**:\n$$\n\\boxed{623}\n$$", "623"),
+            ("Answer:\n\\[\n\\boxed{18}\n\\]", "18"),
+            ("Answer:\n---\n42", "42"),
+            ("Answer: $$\n\\boxed{7}\n$$", "7"),
+            # Real reply, 2026-12-12: the total is the last line of the paragraph, not the first.
+            ("**Answer:**\n- **4 blue shoe boxes**  \n- **6 red shoe boxes**  \n"
+             "- **Total of 10 shoe boxes** left in Tim's box.", "10"),
+        ]:
+            with self.subTest(reply=reply):
+                self.assertEqual(numeric_match(extract_answer(reply), reference), 1.0)
+        # D.1: the first line after the label must not be credited when the reply concludes otherwise.
+        steps = "**Answer:**\n- Step 1: 12 apples\n- Step 2: 12 + 13 = 25 apples\nTotal: 25"
+        self.assertEqual(numeric_match(extract_answer(steps), "12"), 0.0)
+        self.assertEqual(numeric_match(extract_answer(steps), "25"), 1.0)
+        # A blank line ends the answer paragraph: the double-check after it is not the answer.
+        checked = "**Answer:**\n**10 guests** are needed.\n\n---\n\n### Double-check\n\n- Venue 1: 200 + 50 = $250"
+        self.assertEqual(extract_answer(checked), "10 guests** are needed.")
+        # A reply that ends on a bare label is blank in every spelling: no fallback to an earlier label.
+        for text in ("Answer: 7\n\nFinal Answer:\n", "Answer: 7\n\nFinal Answer:", "Answer:\n\n---\n$$"):
+            with self.subTest(text=text):
+                self.assertEqual(extract_answer(text), "")
 
     def test_boxed_and_fallbacks(self):
         self.assertEqual(extract_answer(r"so we get $\boxed{\frac{1}{2}}$ done"), r"\frac{1}{2}")

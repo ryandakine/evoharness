@@ -53,16 +53,38 @@ class AgentError(RuntimeError):
         self.node, self.model_name = node, model_name
 
 
-_ANSWER = re.compile(r"(?im)\b(?:final\s+)?answer\s*[*_`]*\s*[:：]\s*(.+?)\s*$")
+# The capture stays on the label's own line: [^\S\n] is any whitespace except a line break.
+_ANSWER = re.compile(r"(?im)\b(?:final\s+)?answer\s*[*_`]*\s*[:：][^\S\n]*(.*?)[^\S\n]*$")
 _BOXED = re.compile(r"\\boxed\{((?:[^{}]|\{[^{}]*\})*)\}")
 _WRAPPERS = " \t*_`\"'"
 
 
+def _has_text(s: str) -> bool:
+    return any(ch.isalnum() for ch in s)
+
+
 def extract_answer(text: str) -> str:
-    """Pull the final answer out of a model reply."""
-    found = _ANSWER.findall(text)
-    if found:
-        return found[-1].strip(_WRAPPERS).strip()
+    """Pull the final answer out of a model reply.
+
+    The last 'Answer:' label wins. Text on the label's own line is the answer when it has a
+    letter or digit. Otherwise the label is bare ('**Answer:**', or 'Answer:' before a '$$'
+    line) and the answer is the paragraph after it: the lines up to the next blank line,
+    without the lines that have no letter or digit. A reply that ends on a bare label is blank;
+    there is no fallback to an earlier label.
+    """
+    labels = deque(_ANSWER.finditer(text), maxlen=1)
+    if labels:
+        answer = labels[0][1].strip(_WRAPPERS).strip()
+        if _has_text(answer):
+            return answer
+        block: list[str] = []
+        for line in text[labels[0].end():].splitlines():
+            stripped = line.strip(_WRAPPERS).strip()
+            if _has_text(stripped):
+                block.append(stripped)
+            elif block and not line.strip():
+                break
+        return "\n".join(block)
     boxed = _BOXED.findall(text)
     if boxed:
         return boxed[-1].strip()
@@ -86,6 +108,16 @@ _NUMBER = re.compile(
     rf"|(?P<plain>{_PLAIN})"
     r")"
 )
+# Thousands groups split by a narrow no-break, thin or no-break space ('14\u202f000'). A plain
+# space is left alone: '14 000' can be two numbers. A match cannot start or stop inside a longer
+# run of digits and groups, and is not followed by '/', so '2 100/200' stays a mixed fraction.
+_GROUP_SPACES = "\u202f\u2009\u00a0"
+_SPACED = re.compile(
+    rf"(?<![\w.,^])(?<!\d[{_GROUP_SPACES}])"
+    rf"\d{{1,3}}(?:[{_GROUP_SPACES}]\d{{3}})+"
+    rf"(?![\d/]|[{_GROUP_SPACES}]\d)"
+)
+_UNSPACE = str.maketrans("", "", _GROUP_SPACES)
 
 
 _PLACES = 6                    # answers are compared at 6 decimal places
@@ -99,7 +131,9 @@ def canonical_number(text: str) -> Hashable | None:
 
     Supported grammar (the _NUMBER regex, unchanged): optional sign (ASCII or U+2212) at the
     start of a number, optional '$', then a mixed fraction '2 1/2', a fraction '1/2', or a
-    decimal with thousands commas ('1,234.5') and an optional exponent ('1e-3'). The LAST
+    decimal with thousands commas ('1,234.5') and an optional exponent ('1e-3'). Before the
+    regex runs, thousands groups split by a narrow no-break, thin or no-break space are
+    joined ('14\u202f000' is 14000); a plain space never joins. The LAST
     token wins, and if it is invalid the result is None; there is no fallback to an earlier
     number. Known parser defects, pinned in tests and tracked in Taskmaster: '.5e-3' reads 3,
     '.5e3' reads 0.5, '1/-2' reads -2, '1,234 1/2' reads 0.5, '1,2' reads 2.
@@ -115,7 +149,8 @@ def canonical_number(text: str) -> Hashable | None:
     and the rounded value must satisfy |value| < 10**309. Otherwise None. A nonzero value
     below 1e-7 is 0, reached without building the huge Fraction.
     """
-    last = deque(_NUMBER.finditer(text.replace("\u2212", "-")), maxlen=1)
+    text = _SPACED.sub(lambda m: m[0].translate(_UNSPACE), text.replace("\u2212", "-"))
+    last = deque(_NUMBER.finditer(text), maxlen=1)
     if not last:
         return None
     m = last[0]

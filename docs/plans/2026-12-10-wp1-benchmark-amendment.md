@@ -519,6 +519,11 @@ The 90% rule passed over the two models above 45 of 50. Projection for the 200 t
 
 These are product changes with their own fix plan, not runner fixes. Official development runs wait for the owner's decision, because fixing any of them changes the scores.
 
+**Owner decision (2026-12-14).** Ryan: "For all the questions, just do your recommendation." The recommendation was to fix all three before the official development runs, and for the judge to reword the instruction only. Plan and results: `2026-12-14-answer-scoring-fix-plan.md`. Two consequences for this benchmark plan:
+
+- The judge role text of C and E changes, where section 1 said to keep C, D and E's preset roles. This decision wins for the judge role; solver, reviewer and finalizer roles and all edges stay as they were.
+- The trial numbers in the table above were measured with the old answer reading and the old judge instruction. They are superseded as a guide to what the official runs will show. The official development runs start from calibration on the commit that carries the fixes, and report how many final answers still name an agent.
+
 **Result of round 3 (2026-12-12).** Z1 to Z3 built by Codex, a failing test first for each; laptop: 441 passed, 4 skipped, ruff clean. One Gemini Neon check, `reviews/2026-11-27-six-fixes/r31-neon-round3-wp1-runner.md`: Z1, Z2 and Z3 fixed; one LOW; verdict COMMIT. No further round without the owner's OK.
 
 **KNOWN LIMIT from round 3**
@@ -537,7 +542,8 @@ These are product changes with their own fix plan, not runner fixes. Official de
 | Round 3 (owner OK 2026-12-12) | Z1 to Z3 built by Codex; r31 Gemini Neon, COMMIT; one LOW recorded as a known limit |
 | Offline tests and repository checks | laptop: 441 passed, 4 skipped; ruff clean |
 | Live check of commit `2c08b3a` on the rig (2026-12-12 09:27 to 09:32) | opt-in live model-load test passed; official smoke run, five questions, six arms: 90 calls, no errors, no retries |
-| Development fit, selection, cache proof, and whole-arm timing | pending: waits for the owner's decision on the three scoring findings |
+| Owner decision on the three scoring findings (2026-12-14) | fix all three first; built and reviewed (r32, r33 Gemini Neon, COMMIT); see `2026-12-14-answer-scoring-fix-plan.md` |
+| Development fit, selection, cache proof, and whole-arm timing | pending: runs on the commit that carries the scoring fixes, at a time Ryan picks (voice typing on the rig is off for about two hours) |
 | Completed `dev-decision.json` reviewed by Ryan | pending |
 | Taskmaster 23 wrapper readiness and integration check | pending |
 | Ryan’s decision before the test run | pending |

@@ -32,6 +32,12 @@ def _optional(cast):
 
 
 FINAL = "Produce the final response. Finish with 'Answer: <final answer>'."
+# The judge must give the task's own answer: told only to "decide", judges replied "Answer: Agent 1".
+JUDGE = (
+    "You are the judge. Compare the supplied solutions, weigh their reasoning, and work out the "
+    "answer to the task. Finish with 'Answer: <final answer>', where the final answer is the answer "
+    "to the task itself, never the name or number of an agent or solution."
+)
 
 PRESETS: dict[str, dict[str, Any]] = {
     "solo": {
@@ -67,8 +73,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "Solve the task carefully and explain your solution.",
             "Solve the task using a different approach from the obvious one, and explain it.",
             "Solve the task, then double-check your own work for mistakes.",
-            "You are the judge. Compare the supplied solutions, weigh their reasoning, and "
-            "decide. Finish with 'Answer: <final answer>'.",
+            JUDGE,
         ],
         "nodes": [0, 1, 2, 3],
         "edges": [[0, 3], [1, 3], [2, 3]],
@@ -81,8 +86,7 @@ PRESETS: dict[str, dict[str, Any]] = {
             "Solve the task carefully and explain your solution.",
             "Solve the task using a different approach from the obvious one, and explain it.",
             "Solve the task, then double-check your own work for mistakes.",
-            "You are the judge. Compare the supplied solutions, weigh their reasoning, and "
-            "decide. Finish with 'Answer: <final answer>'.",
+            JUDGE,
         ],
         "nodes": [0, 1, 2, 3],
         "edges": [[0, 3], [1, 3], [2, 3]],
