@@ -415,7 +415,7 @@ def restore(system, run_id):
 def transient_command(unit, hours, pre, post, main):
     cmd = ['systemd-run', '--user', '--collect', '--no-block', '--unit=' + unit.removesuffix('.service'),
            '--expand-environment=no', '--working-directory=' + str(Path.cwd()),
-           '-p', 'Type=exec', '-p', 'TimeoutStartSec=120', '-p', 'TimeoutStopSec=330']
+           '-p', 'Type=exec', '-p', 'TimeoutStartSec=120', '-p', 'TimeoutStopSec=450']
     if hours is not None:
         seconds = hours * 3600
         if not math.isfinite(seconds) or seconds < 1:
@@ -477,7 +477,7 @@ def foreground(system, run_id, cmd):
             if signum and not sent:
                 sent = True
                 try:
-                    control(system, 'stop', UNIT, check=False, timeout=340)
+                    control(system, 'stop', UNIT, check=False, timeout=460)
                 except OSError:
                     pass
             load = properties(system, UNIT, 'LoadState').get('LoadState')

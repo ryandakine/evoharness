@@ -413,7 +413,7 @@ def test_t18_transient_command(rig, capsys):
     cmd = shlex.split(capsys.readouterr().out.splitlines()[-1])
     assert cmd[0] == 'systemd-run'
     assert {'--user', '--collect', '--no-block', '--expand-environment=no', '--unit=evoharness-bench', 'Type=exec',
-            'TimeoutStartSec=120', 'TimeoutStopSec=330', 'RuntimeMaxSec=5400'} <= set(cmd)
+            'TimeoutStartSec=120', 'TimeoutStopSec=450', 'RuntimeMaxSec=5400'} <= set(cmd)
     pre, post = [s for s in cmd if s.startswith(('ExecStartPre=', 'ExecStopPost='))]
     assert '_stop --run-id' in pre and '_restore --run-id' in post
     assert pre.split()[-1] == post.split()[-1] == cmd[cmd.index('--run-id')+1]
