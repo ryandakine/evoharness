@@ -24,7 +24,9 @@ from urllib.request import ProxyHandler, Request, build_opener
 UNIT = 'evoharness-bench.service'
 RESTORED = 'voice-typer-tray-restored.service'
 OWNERS = ('voice-typer.service', 'voice-to-text.service')
-COLIBRI = 'colibri-server.service'
+COLIBRI = 'colibri-hermes.service'
+# One lock for the rig's graphics card, shared with ~/bin/gpu-lease and colibri-hermes.service.
+GPU_LEASE = 'gpu-lease.lock'
 OFF = ('inactive', 'failed')
 TRAY = 'voice_typer_tray.py'
 CHILD = 'voice_typer_whisper.py'
@@ -147,6 +149,24 @@ def properties(system, unit, *keys):
 
 def colibri(system):
     return properties(system, COLIBRI, 'ActiveState')['ActiveState']
+
+
+def hold_gpu(system):
+    """Take the rig's shared GPU lock for the whole run, or refuse if another job has the card.
+
+    The flock(2) sits on an inheritable descriptor, so it survives execve into run.py and the
+    kernel releases it when the run exits or dies. The file's text names the holder."""
+    path = Path(system.env['XDG_RUNTIME_DIR']) / GPU_LEASE
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        holder = path.read_text(errors='replace').strip() or 'unknown holder'
+        raise OSError(f'GPU busy: {holder}') from None
+    os.set_inheritable(fd, True)
+    os.ftruncate(fd, 0)
+    os.write(fd, f'evoharness-bench pid={system.pid} since={time.strftime("%Y-%m-%dT%H:%M:%S%z")}\n'.encode())
 
 
 def desktop(path):
@@ -332,7 +352,7 @@ def recover(system, state):
         state['orphan_skipped'] = True
     if state['colibri'] not in OFF:
         try:
-            control(system, 'start', COLIBRI, timeout=15)
+            control(system, 'start', COLIBRI, timeout=120)
             if not wait(system, system.now() + 10, lambda: colibri(system) == 'active'):
                 success = False
         except Exception as exc:
@@ -512,6 +532,7 @@ def main(argv=None, *, system=None):
         if args.action == '_exec':
             env = {k: system.env[k] for k in ('HOME', 'INVOCATION_ID', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS')}
             env['PATH'] = '/usr/local/bin:/usr/bin:/bin'
+            hold_gpu(system)
             return system.execute([sys.executable, str(SCRIPT.with_name('run.py')), *runner], env)
         if __package__:
             from .run import runner_args

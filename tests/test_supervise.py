@@ -1,4 +1,5 @@
 """Offline lifecycle tests. Only the explicitly opted-in test uses a user manager."""
+import fcntl
 import json
 import os
 import signal
@@ -15,7 +16,7 @@ TRAY = 'voice_typer_tray.py'
 CHILD = 'voice_typer_whisper.py'
 UNIT = 'evoharness-bench.service'
 VOICE = 'voice-typer-tray-restored.service'
-COLIBRI = 'colibri-server.service'
+COLIBRI = 'colibri-hermes.service'
 READY = ('11:15 faster-whisper loaded (model=distil-large-v3 device=cuda compute=float16)\n'
          '11:16 Ready. Alt to push-to-talk.\n11:17 Microphone stream started\n')
 
@@ -29,6 +30,7 @@ class Desktop:
         self.marker = root / '.local/state/evoharness-bench/last-restore-failed.json'
         self.desktop = root / '.config/autostart/voice-typer-tray.desktop'
         self.desktop.parent.mkdir(parents=True)
+        (root / 'runtime').mkdir()
         self.desktop.write_text('[Desktop Entry]\nExec=/venv/python voice_typer_tray.py\n')
         self.log = root / 'voice-to-text-system/voice_typer.log'
         self.log.parent.mkdir()
@@ -98,6 +100,8 @@ class Desktop:
                 assert name == COLIBRI
                 return 'ActiveState=' + self.colibri
             if name == COLIBRI:
+                if action == 'start':
+                    self.colibri_start_timeout = kwargs.get('timeout')
                 self.colibri = 'active' if action == 'start' else 'inactive'
             elif name != UNIT and action == 'stop':
                 self.procs.clear()
@@ -421,6 +425,55 @@ def test_t19_exec_allowlist(rig):
     argv, env = rig.executed
     assert set(env) == {'PATH', 'HOME', 'INVOCATION_ID', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'}
     assert env['PATH'] != '/bad' and argv[1].endswith('/run.py') and argv[2:] == ['--limit', '5']
+
+
+# One lock for the rig's graphics card, shared with ~/bin/gpu-lease and colibri-hermes.service.
+GPU_LEASE = 'gpu-lease.lock'
+
+
+def lease_held(path):
+    with path.open('a') as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return False
+
+
+def test_t31_exec_holds_gpu_lease_through_exec(rig):
+    # The run must own the card while run.py works, so the 8 AM timer or the phone switch
+    # cannot start Colibri on it mid-run. The lock has to survive execve into run.py.
+    lease = Path(rig.env['XDG_RUNTIME_DIR']) / GPU_LEASE
+    invoke(rig, '_exec', '--run-id', 'run1', '--', '--limit', '5')
+    assert rig.executed
+    assert lease_held(lease)
+    assert lease.read_text().startswith('evoharness-bench pid=')
+    fds = [int(fd) for fd in os.listdir('/proc/self/fd')
+           if os.path.realpath(f'/proc/self/fd/{fd}') == str(lease.resolve())]
+    assert fds and all(os.get_inheritable(fd) for fd in fds)
+    for fd in fds:
+        os.close(fd)
+    assert not lease_held(lease)
+
+
+def test_t32_exec_refuses_busy_gpu(rig, capsys):
+    lease = Path(rig.env['XDG_RUNTIME_DIR']) / GPU_LEASE
+    lease.write_text('colibri-hermes pid=42 since=2026-12-16T08:00:00-07:00\n')
+    with lease.open('r+') as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert invoke(rig, '_exec', '--run-id', 'run1', '--', '--limit', '5') == 1
+    assert not hasattr(rig, 'executed')
+    assert 'colibri-hermes pid=42' in capsys.readouterr().err
+    assert lease.read_text().startswith('colibri-hermes pid=42')
+
+
+def test_t33_restore_gives_colibri_time_to_start(rig):
+    # colibri-hermes loads the model and points Hermes at it before systemd calls it active:
+    # 32-37 s measured 2026-12-16. A 15 s start timeout reported a healthy restore as failed.
+    assert stop(rig) == 0
+    assert restore(rig) == 0
+    assert rig.colibri == 'active' and rig.colibri_start_timeout >= 60
 
 
 @pytest.mark.parametrize('changes,signum,expected', [

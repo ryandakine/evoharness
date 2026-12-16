@@ -1176,7 +1176,7 @@ def supervisor(tmp_path):
 
     def command(*cmd, **kw):
         assert cmd[:3] == ('systemctl', '--user', 'show')
-        if cmd[3] == 'colibri-server.service':
+        if cmd[3] == 'colibri-hermes.service':
             return 'ActiveState=' + system.colibri
         assert cmd[3] == 'evoharness-bench.service'
         return '\n'.join(f'{k}={v}' for k, v in unit.items())
