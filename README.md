@@ -7,7 +7,7 @@ should be told. It reproduces mechanisms from three LLM-swarm papers (see
 models: cost tracking, response caching, budgets, retries, and a command line.
 
 ```
-$ evoharness --prompt "A train leaves at 3:40pm and arrives at 6:05pm. How long is the trip?"
+$ evoharness --preset debate --prompt "A train leaves at 3:40pm and arrives at 6:05pm. How long is the trip?"
 
 --- Agent 0 [openai/gpt-4o-mini]: Solve the task carefully and explain your solution. ---
 ...

@@ -192,49 +192,82 @@ def test_node_cache_invalidation_on_mutating():
     assert 1 in cached_nodes
 
 
-def _peak_concurrency_backend(delay=0.05):
-    """Backend whose tool-node calls record how many ran at the same moment."""
+def _recording_backend(delay=0.05):
+    """Backend that logs when each node's call starts and ends, and the peak overlap.
+    A node is identified by its unique role text ("ROLE-<n>") inside the prompt."""
+    import re
     import threading
     import time
 
     lock = threading.Lock()
-    state = {"active": 0, "peak": 0}
+    state = {"active": 0, "peak": 0, "log": []}
 
-    def complete_messages(*args, **kwargs):
+    def record(args):
+        node = int(re.search(r"ROLE-(\d+)", str(args)).group(1))
         with lock:
             state["active"] += 1
             state["peak"] = max(state["peak"], state["active"])
+            state["log"].append(("start", node))
         time.sleep(delay)
         with lock:
             state["active"] -= 1
-        return Response("done", 10, 10, 0.0, tool_calls=[])
+            state["log"].append(("end", node))
+        return node
 
     backend = MagicMock()
-    backend.complete_messages.side_effect = complete_messages
-    backend.complete.return_value = Response("final", 10, 10, 0.0)
+    backend.complete_messages.side_effect = lambda *a, **k: Response(
+        f"tools {record(a)}", 10, 10, 0.0, tool_calls=[])
+    backend.complete.side_effect = lambda *a, **k: Response(f"plain {record(a)}", 10, 10, 0.0)
     return backend, state
 
 
-def _run_two_tool_nodes_in_one_layer(tool_name):
+def _run_layer(tools_per_node, node_tools):
+    """Nodes 0..n-1 form one layer feeding a final node n (no tools)."""
     registry = ToolRegistry()
-    registry.register(BashTool())
-    registry.register(ReadFileTool())
-    backend, state = _peak_concurrency_backend()
-    genome = Genome(roles=[0, 0, 1], models=[0, 0, 0], edges=[(0, 2), (1, 2)],
-                    tools=[[tool_name], [tool_name], []])
-    run_genome(
+    for tool in (BashTool(), ReadFileTool(), WriteFileTool(), EditFileTool()):
+        registry.register(tool)
+    backend, state = _recording_backend()
+    n = len(tools_per_node)
+    genome = Genome(roles=list(range(n + 1)), models=[0] * (n + 1),
+                    edges=[(i, n) for i in range(n)], tools=[*tools_per_node, []])
+    result = run_genome(
         genome, Task("Do something", ""), backend, [ModelSpec("test-model", 0.0, 0.0)],
-        ["Role 0", "Role 1"], max_workers=4, tool_registry=registry,
-        node_tools={0: [tool_name], 1: [tool_name]}, context=ExecutionContext(cwd=Path.cwd()),
+        [f"ROLE-{i}" for i in range(n + 1)], max_workers=4, tool_registry=registry,
+        node_tools=node_tools, context=ExecutionContext(cwd=Path.cwd()),
     )
-    return state["peak"]
+    return result, state
 
 
-def test_nodes_with_write_or_shell_tools_never_run_at_the_same_time():
-    """Two bash nodes in one layer share a filesystem: interleaved writes corrupt each other's work."""
-    assert _run_two_tool_nodes_in_one_layer("bash") == 1
+@pytest.mark.parametrize("tool", ["bash", "write_file", "edit_file"])
+def test_nodes_with_write_or_shell_tools_never_run_at_the_same_time(tool):
+    """Two writer nodes in one layer share a filesystem: interleaved writes corrupt each other's work."""
+    _, state = _run_layer([[tool], [tool]], {0: [tool], 1: [tool]})
+    assert state["peak"] == 1
+    starts = [node for event, node in state["log"] if event == "start"]
+    assert sorted(starts) == [0, 1, 2]  # every node ran exactly once
 
 
 def test_read_only_tool_nodes_still_run_in_parallel():
     """Serializing must not cost read-only layers their parallelism."""
-    assert _run_two_tool_nodes_in_one_layer("read_file") == 2
+    _, state = _run_layer([["read_file"], ["read_file"]], {0: ["read_file"], 1: ["read_file"]})
+    assert state["peak"] == 2
+
+
+def test_layer_order_is_kept_across_a_writer():
+    """Readers before a writer finish before it starts; readers after it wait for it.
+    A later node must never run (or fail, or exhaust the budget) ahead of an earlier writer."""
+    tools = [["read_file"], ["read_file"], ["bash"], ["read_file"]]
+    result, state = _run_layer(tools, {i: t for i, t in enumerate(tools)})
+    log = state["log"]
+    assert log.index(("end", 0)) < log.index(("start", 2))
+    assert log.index(("end", 1)) < log.index(("start", 2))
+    assert log.index(("end", 2)) < log.index(("start", 3))
+    assert state["peak"] == 2  # nodes 0 and 1 still overlapped
+    assert result.outputs == {0: "tools 0", 1: "tools 1", 2: "tools 2", 3: "tools 3", 4: "plain 4"}
+
+
+def test_nodes_without_tools_are_not_treated_as_writers():
+    """Nodes left out of a partial node_tools map get no tools, even when the registry holds
+    bash, so they keep running in parallel."""
+    _, state = _run_layer([[], [], ["read_file"]], {2: ["read_file"]})
+    assert state["peak"] == 3
