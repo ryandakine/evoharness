@@ -150,11 +150,13 @@ class Command(unittest.TestCase):
     def test_default_preset_text_output(self):
         code, out, err = self.run_cli("--model", "provider/m", "--prompt", "what is 6*7")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.completion.call_count, 4)
+        # Default is solo: in the 200-question test (2026-12-16, llama3.2) debate scored 134/200
+        # against 143 for one agent, at four times the calls.
+        self.assertEqual(self.completion.call_count, 1)
         self.assertIn("--- Agent 0 [provider/m]", out)
         self.assertIn("FINAL: 42", out)
         self.assertIn("Cost tracking disabled", out)
-        self.assertIn("preset 'debate'", err)
+        self.assertIn("preset 'solo'", err)
 
     def test_json_and_quiet_modes(self):
         code, out, _ = self.run_cli("--model", "provider/m", "--preset", "pipeline", "--prompt", "p", "--json",

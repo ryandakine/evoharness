@@ -489,11 +489,16 @@ def run_genome(
                 tokens_in, tokens_out = tokens_in + r.input_tokens, tokens_out + r.output_tokens
             else:
                 jobs.append((i, prompt, model))
-        if len(jobs) > 1 and max_workers > 1:
-            with ThreadPoolExecutor(max_workers=min(max_workers, len(jobs))) as pool:
-                results = list(pool.map(call, jobs))
+        # Nodes holding a write or shell tool share one filesystem, so they run one at a
+        # time; the read-only nodes of the layer still run in parallel.
+        parallel_jobs = [job for job in jobs if job[0] not in mutating_nodes]
+        if len(parallel_jobs) > 1 and max_workers > 1:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(parallel_jobs))) as pool:
+                by_node = dict(zip((job[0] for job in parallel_jobs), pool.map(call, parallel_jobs)))
         else:
-            results = [call(job) for job in jobs]
+            by_node = {job[0]: call(job) for job in parallel_jobs}
+        by_node.update({job[0]: call(job) for job in jobs if job[0] in mutating_nodes})
+        results = [by_node[job[0]] for job in jobs]
         for (i, prompt, model), r in zip(jobs, results):
             calls += 1
             total_tool_calls += len(r.tool_calls)

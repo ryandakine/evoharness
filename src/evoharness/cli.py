@@ -174,7 +174,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--api-base", help="custom OpenAI-compatible base URL (default: $LLM_API_BASE)")
     p.add_argument("--env-file", help="dotenv file to load (default: ./.env)")
     graph = p.add_mutually_exclusive_group()
-    graph.add_argument("--preset", choices=sorted(PRESETS), default="debate", help="built-in swarm (default: debate)")
+    graph.add_argument("--preset", choices=sorted(PRESETS), default="solo", help="built-in swarm (default: solo)")
     graph.add_argument("--spec", help="JSON file describing a custom swarm")
     p.add_argument("--models", help="for --preset mixed: four comma-separated models, solvers first, judge last")
     p.add_argument("--models-file", help="for --preset mixed: JSON file with a 'mixed' list of four models "

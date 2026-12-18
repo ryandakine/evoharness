@@ -66,7 +66,7 @@ LLM_API_BASE=
 [LiteLLM's provider list](https://docs.litellm.ai/docs/providers) has the names.
 
 ```bash
-evoharness --prompt "Your question here"                    # default 'debate' swarm, 4 agents
+evoharness --prompt "Your question here"                    # default 'solo': one agent (--preset debate for the 4-agent swarm)
 evoharness --preset committee --prompt "..."                # three solvers + a judge
 evoharness --preset mixed --models a,b,c,judge --prompt "..."  # same, on four different models
 evoharness --preset pipeline --prompt "..." --json          # machine-readable report

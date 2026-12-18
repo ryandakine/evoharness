@@ -229,7 +229,7 @@ class APITests(unittest.TestCase):
 
     def test_real_swarm_example_with_mocked_transport(self):
         example = Path(__file__).resolve().parents[1] / 'examples' / 'run_swarm.py'
-        with patch.object(sys, 'argv', [str(example), '--model', 'provider/model', '--prompt', 'test task']), \
+        with patch.object(sys, 'argv', [str(example), '--model', 'provider/model', '--preset', 'debate', '--prompt', 'test task']), \
                 patch.object(Path, 'is_file', return_value=True), patch('builtins.print'):
             with self.assertRaises(SystemExit) as ctx:
                 runpy.run_path(str(example), run_name='__main__')

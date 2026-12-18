@@ -190,3 +190,51 @@ def test_node_cache_invalidation_on_mutating():
     cached_nodes = {k[0] for k in cache.keys()}
     assert 0 not in cached_nodes
     assert 1 in cached_nodes
+
+
+def _peak_concurrency_backend(delay=0.05):
+    """Backend whose tool-node calls record how many ran at the same moment."""
+    import threading
+    import time
+
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+
+    def complete_messages(*args, **kwargs):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(delay)
+        with lock:
+            state["active"] -= 1
+        return Response("done", 10, 10, 0.0, tool_calls=[])
+
+    backend = MagicMock()
+    backend.complete_messages.side_effect = complete_messages
+    backend.complete.return_value = Response("final", 10, 10, 0.0)
+    return backend, state
+
+
+def _run_two_tool_nodes_in_one_layer(tool_name):
+    registry = ToolRegistry()
+    registry.register(BashTool())
+    registry.register(ReadFileTool())
+    backend, state = _peak_concurrency_backend()
+    genome = Genome(roles=[0, 0, 1], models=[0, 0, 0], edges=[(0, 2), (1, 2)],
+                    tools=[[tool_name], [tool_name], []])
+    run_genome(
+        genome, Task("Do something", ""), backend, [ModelSpec("test-model", 0.0, 0.0)],
+        ["Role 0", "Role 1"], max_workers=4, tool_registry=registry,
+        node_tools={0: [tool_name], 1: [tool_name]}, context=ExecutionContext(cwd=Path.cwd()),
+    )
+    return state["peak"]
+
+
+def test_nodes_with_write_or_shell_tools_never_run_at_the_same_time():
+    """Two bash nodes in one layer share a filesystem: interleaved writes corrupt each other's work."""
+    assert _run_two_tool_nodes_in_one_layer("bash") == 1
+
+
+def test_read_only_tool_nodes_still_run_in_parallel():
+    """Serializing must not cost read-only layers their parallelism."""
+    assert _run_two_tool_nodes_in_one_layer("read_file") == 2
